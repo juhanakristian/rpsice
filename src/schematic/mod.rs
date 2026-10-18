@@ -1,0 +1,497 @@
+//! Schematic data model: components, positions, rotation.
+//!
+//! Coordinates are integer grid units (`GridPos`); the editor maps them to
+//! screen pixels. World-space hit tests use `f32` grid coordinates so a
+//! click anywhere inside a component's bounding box counts, not only exact
+//! grid points. The y axis points down (same as screen coordinates), and
+//! `Rotation::R90` is a quarter turn clockwise on screen.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+
+pub mod nets;
+mod wire;
+
+pub use wire::{Orientation, Wire};
+
+/// Position in grid units.
+pub type GridPos = (i32, i32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComponentKind {
+    Resistor,
+    Capacitor,
+    Inductor,
+    VoltageSource,
+    CurrentSource,
+    Ground,
+}
+
+impl ComponentKind {
+    pub const ALL: [ComponentKind; 6] = [
+        ComponentKind::Resistor,
+        ComponentKind::Capacitor,
+        ComponentKind::Inductor,
+        ComponentKind::VoltageSource,
+        ComponentKind::CurrentSource,
+        ComponentKind::Ground,
+    ];
+
+    /// SPICE netlist prefix (also the toolbar label).
+    pub fn prefix(self) -> &'static str {
+        match self {
+            ComponentKind::Resistor => "R",
+            ComponentKind::Capacitor => "C",
+            ComponentKind::Inductor => "L",
+            ComponentKind::VoltageSource => "V",
+            ComponentKind::CurrentSource => "I",
+            ComponentKind::Ground => "GND",
+        }
+    }
+
+    /// Whether the component carries a value (everything but ground).
+    pub fn has_value(self) -> bool {
+        self != ComponentKind::Ground
+    }
+
+    /// Voltage/current sources take waveform parameters rather than a plain
+    /// value.
+    pub fn is_source(self) -> bool {
+        matches!(
+            self,
+            ComponentKind::VoltageSource | ComponentKind::CurrentSource
+        )
+    }
+
+    /// Default value assigned on placement.
+    pub fn default_value(self) -> &'static str {
+        match self {
+            ComponentKind::Resistor => "1k",
+            ComponentKind::Capacitor => "1u",
+            ComponentKind::Inductor => "1m",
+            ComponentKind::VoltageSource => "1",
+            ComponentKind::CurrentSource => "1m",
+            ComponentKind::Ground => "",
+        }
+    }
+
+    /// Unrotated pin offsets in grid units.
+    ///
+    /// Passives are horizontal, sources vertical, ground's pin is its top.
+    pub fn pins(self) -> &'static [GridPos] {
+        match self {
+            ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor => {
+                &[(-3, 0), (3, 0)]
+            }
+            ComponentKind::VoltageSource | ComponentKind::CurrentSource => &[(0, -3), (0, 3)],
+            ComponentKind::Ground => &[(0, 0)],
+        }
+    }
+
+    /// Unrotated bounding box (min, max) in grid units, used for hit tests
+    /// and marquee selection.
+    pub fn bounds(self) -> (GridPos, GridPos) {
+        match self {
+            ComponentKind::Resistor | ComponentKind::Capacitor | ComponentKind::Inductor => {
+                ((-3, -1), (3, 1))
+            }
+            ComponentKind::VoltageSource | ComponentKind::CurrentSource => ((-2, -3), (2, 3)),
+            ComponentKind::Ground => ((-1, 0), (1, 2)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum Rotation {
+    #[default]
+    R0,
+    R90,
+    R180,
+    R270,
+}
+
+impl Rotation {
+    /// Rotate a quarter turn clockwise (as seen on screen, y down).
+    pub fn cw(self) -> Self {
+        match self {
+            Rotation::R0 => Rotation::R90,
+            Rotation::R90 => Rotation::R180,
+            Rotation::R180 => Rotation::R270,
+            Rotation::R270 => Rotation::R0,
+        }
+    }
+
+    /// Apply the rotation to a grid offset. `(1, 0)` turns to `(0, 1)`
+    /// (screen-down) under `R90`.
+    pub fn apply(self, p: GridPos) -> GridPos {
+        let (x, y) = p;
+        match self {
+            Rotation::R0 => (x, y),
+            Rotation::R90 => (-y, x),
+            Rotation::R180 => (-x, -y),
+            Rotation::R270 => (y, -x),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SinParams {
+    pub offset: String,
+    pub amplitude: String,
+    pub freq: String,
+    pub delay: String,
+    pub theta: String,
+}
+
+impl Default for SinParams {
+    fn default() -> Self {
+        Self {
+            offset: "0".to_string(),
+            amplitude: "1".to_string(),
+            freq: "1k".to_string(),
+            delay: "0".to_string(),
+            theta: "0".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PulseParams {
+    pub initial: String,
+    pub pulsed: String,
+    pub delay: String,
+    pub rise: String,
+    pub fall: String,
+    pub width: String,
+    pub period: String,
+}
+
+impl Default for PulseParams {
+    fn default() -> Self {
+        Self {
+            initial: "0".to_string(),
+            pulsed: "1".to_string(),
+            delay: "0".to_string(),
+            rise: "1u".to_string(),
+            fall: "1u".to_string(),
+            width: "1m".to_string(),
+            period: "2m".to_string(),
+        }
+    }
+}
+
+/// Time-domain waveform attached to a voltage or current source. Absent
+/// means a plain DC value in [`Component::value`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Waveform {
+    Sin(SinParams),
+    Pulse(PulseParams),
+}
+
+impl Waveform {
+    /// SPICE source function text, e.g. `SIN(0 1 1k 0 0)`.
+    pub fn spice(&self) -> String {
+        match self {
+            Waveform::Sin(p) => format!(
+                "SIN({} {} {} {} {})",
+                p.offset.trim(),
+                p.amplitude.trim(),
+                p.freq.trim(),
+                p.delay.trim(),
+                p.theta.trim()
+            ),
+            Waveform::Pulse(p) => format!(
+                "PULSE({} {} {} {} {} {} {})",
+                p.initial.trim(),
+                p.pulsed.trim(),
+                p.delay.trim(),
+                p.rise.trim(),
+                p.fall.trim(),
+                p.width.trim(),
+                p.period.trim()
+            ),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Component {
+    pub id: u64,
+    pub kind: ComponentKind,
+    pub designator: String,
+    pub value: String,
+    /// Waveform for sources; `None` means pure DC (use `value`).
+    #[serde(default)]
+    pub waveform: Option<Waveform>,
+    /// AC stimulus amplitude for sources; empty means no AC excitation.
+    #[serde(default = "default_ac_amplitude")]
+    pub ac_amplitude: String,
+    pub pos: GridPos,
+    pub rotation: Rotation,
+}
+
+fn default_ac_amplitude() -> String {
+    "1".to_string()
+}
+
+impl Component {
+    /// Absolute pin positions in grid units.
+    pub fn pin_positions(&self) -> Vec<GridPos> {
+        self.kind
+            .pins()
+            .iter()
+            .map(|&p| {
+                let (rx, ry) = self.rotation.apply(p);
+                (self.pos.0 + rx, self.pos.1 + ry)
+            })
+            .collect()
+    }
+
+    /// Value/source text as it appears at the end of the netlist line.
+    pub fn spice_value(&self) -> String {
+        match (&self.waveform, self.kind.is_source()) {
+            (Some(waveform), true) => waveform.spice(),
+            _ => self.value.clone(),
+        }
+    }
+
+    /// Absolute bounding box (min, max) in grid units.
+    pub fn bounds(&self) -> (GridPos, GridPos) {
+        let (min, max) = self.kind.bounds();
+        let corners = [(min.0, min.1), (max.0, max.1)];
+        let rotated: Vec<GridPos> = corners.iter().map(|&c| self.rotation.apply(c)).collect();
+        let (mut lo, mut hi) = (rotated[0], rotated[0]);
+        for c in &rotated[1..] {
+            lo = (lo.0.min(c.0), lo.1.min(c.1));
+            hi = (hi.0.max(c.0), hi.1.max(c.1));
+        }
+        (
+            (self.pos.0 + lo.0, self.pos.1 + lo.1),
+            (self.pos.0 + hi.0, self.pos.1 + hi.1),
+        )
+    }
+
+    /// Hit test in fractional grid coordinates.
+    pub fn contains_world_point(&self, p: (f32, f32)) -> bool {
+        let (min, max) = self.bounds();
+        p.0 >= min.0 as f32 && p.0 <= max.0 as f32 && p.1 >= min.1 as f32 && p.1 <= max.1 as f32
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Schematic {
+    components: Vec<Component>,
+    wires: Vec<Wire>,
+    next_id: u64,
+}
+
+impl Schematic {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn components(&self) -> &[Component] {
+        &self.components
+    }
+
+    /// Place a new component, auto-assigning the next free designator and
+    /// the kind's default value.
+    pub fn add_component(&mut self, kind: ComponentKind, pos: GridPos) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let designator = self.next_designator(kind.prefix());
+        let component = Component {
+            id,
+            kind,
+            designator,
+            value: kind.default_value().to_string(),
+            waveform: None,
+            ac_amplitude: default_ac_amplitude(),
+            pos,
+            rotation: Rotation::R0,
+        };
+        self.components.push(component);
+        id
+    }
+
+    pub fn remove_components(&mut self, ids: &HashSet<u64>) {
+        self.components.retain(|c| !ids.contains(&c.id));
+    }
+
+    /// Add a wire segment. Returns `None` for zero-length, diagonal, or
+    /// exactly duplicate spans.
+    pub fn add_wire(&mut self, start: GridPos, end: GridPos) -> Option<u64> {
+        if self.wires.iter().any(|w| w.same_span(start, end)) {
+            return None;
+        }
+        let id = self.next_id;
+        let wire = Wire::new(id, start, end)?;
+        self.next_id += 1;
+        self.wires.push(wire);
+        Some(id)
+    }
+
+    pub fn wires(&self) -> &[Wire] {
+        &self.wires
+    }
+
+    pub fn wire(&self, id: u64) -> Option<&Wire> {
+        self.wires.iter().find(|w| w.id == id)
+    }
+
+    pub fn remove_wires(&mut self, ids: &HashSet<u64>) {
+        self.wires.retain(|w| !ids.contains(&w.id));
+    }
+
+    /// Nearest wire within `tol` grid units of the point (topmost last).
+    pub fn wire_at(&self, world: (f32, f32), tol: f32) -> Option<u64> {
+        let mut best: Option<(u64, f32)> = None;
+        for w in self.wires.iter().rev() {
+            let d = w.distance_to(world);
+            if d <= tol && best.is_none_or(|(_, bd)| d < bd) {
+                best = Some((w.id, d));
+            }
+        }
+        best.map(|(id, _)| id)
+    }
+
+    /// All wires whose bounding box intersects the world rect.
+    pub fn wires_in_rect(&self, lo: (f32, f32), hi: (f32, f32)) -> Vec<u64> {
+        self.wires
+            .iter()
+            .filter(|w| {
+                let (wmin, wmax) = w.bounds();
+                wmin.0 as f32 <= hi.0
+                    && wmax.0 as f32 >= lo.0
+                    && (wmin.1 as f32) <= hi.1
+                    && (wmax.1 as f32) >= lo.1
+            })
+            .map(|w| w.id)
+            .collect()
+    }
+
+    pub fn component(&self, id: u64) -> Option<&Component> {
+        self.components.iter().find(|c| c.id == id)
+    }
+
+    pub fn component_mut(&mut self, id: u64) -> Option<&mut Component> {
+        self.components.iter_mut().find(|c| c.id == id)
+    }
+
+    /// Topmost (most recently placed) component at a world point.
+    pub fn component_at(&self, world: (f32, f32)) -> Option<u64> {
+        self.components
+            .iter()
+            .rev()
+            .find(|c| c.contains_world_point(world))
+            .map(|c| c.id)
+    }
+
+    /// All components whose bounding box intersects the world rect.
+    pub fn components_in_rect(&self, lo: (f32, f32), hi: (f32, f32)) -> Vec<u64> {
+        self.components
+            .iter()
+            .filter(|c| {
+                let (cmin, cmax) = c.bounds();
+                cmin.0 as f32 <= hi.0
+                    && cmax.0 as f32 >= lo.0
+                    && (cmin.1 as f32) <= hi.1
+                    && (cmax.1 as f32) >= lo.1
+            })
+            .map(|c| c.id)
+            .collect()
+    }
+
+    /// Next free designator for a prefix: one more than the highest number
+    /// currently in use (R1 and R3 on the sheet → R4).
+    fn next_designator(&self, prefix: &str) -> String {
+        let max_used = self
+            .components
+            .iter()
+            .filter_map(|c| c.designator.strip_prefix(prefix))
+            .filter_map(|suffix| suffix.parse::<u64>().ok())
+            .max()
+            .unwrap_or(0);
+        format!("{prefix}{}", max_used + 1)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn designators_increment_per_prefix() {
+        let mut s = Schematic::new();
+        let r1 = s.add_component(ComponentKind::Resistor, (0, 0));
+        let r2 = s.add_component(ComponentKind::Resistor, (10, 0));
+        let v1 = s.add_component(ComponentKind::VoltageSource, (0, 10));
+        assert_eq!(s.component(r1).unwrap().designator, "R1");
+        assert_eq!(s.component(r2).unwrap().designator, "R2");
+        assert_eq!(s.component(v1).unwrap().designator, "V1");
+        assert_eq!(s.component(r1).unwrap().value, "1k");
+    }
+
+    #[test]
+    fn designator_uses_max_plus_one_after_delete() {
+        let mut s = Schematic::new();
+        let r1 = s.add_component(ComponentKind::Resistor, (0, 0));
+        s.add_component(ComponentKind::Resistor, (10, 0)); // R2
+        s.remove_components(&HashSet::from([r1]));
+        let r3 = s.add_component(ComponentKind::Resistor, (20, 0));
+        // R2 still exists, so the next one is R3, not a reused R1.
+        assert_eq!(s.component(r3).unwrap().designator, "R3");
+        assert_eq!(s.components().len(), 2);
+    }
+
+    #[test]
+    fn rotation_is_clockwise_and_period_four() {
+        let mut r = Rotation::R0;
+        let mut p = (1, 0);
+        let original = p;
+        for expected in [(0, 1), (-1, 0), (0, -1), (1, 0)] {
+            r = r.cw();
+            p = r.apply(original);
+            assert_eq!(p, expected);
+        }
+        assert_eq!(r, Rotation::R0);
+    }
+
+    #[test]
+    fn rotated_resistor_pins_and_bounds() {
+        let mut s = Schematic::new();
+        let id = s.add_component(ComponentKind::Resistor, (10, 10));
+        let c = s.component_mut(id).unwrap();
+        assert_eq!(c.pin_positions(), vec![(7, 10), (13, 10)]);
+        assert_eq!(c.bounds(), ((7, 9), (13, 11)));
+        c.rotation = Rotation::R90;
+        assert_eq!(c.pin_positions(), vec![(10, 7), (10, 13)]);
+        assert_eq!(c.bounds(), ((9, 7), (11, 13)));
+    }
+
+    #[test]
+    fn ground_pin_is_at_its_origin() {
+        let mut s = Schematic::new();
+        let id = s.add_component(ComponentKind::Ground, (5, 5));
+        let c = s.component(id).unwrap();
+        assert_eq!(c.pin_positions(), vec![(5, 5)]);
+        assert!(!c.kind.has_value());
+    }
+
+    #[test]
+    fn hit_test_and_marquee() {
+        let mut s = Schematic::new();
+        let r = s.add_component(ComponentKind::Resistor, (0, 0)); // bbox -3..3, -1..1
+        let v = s.add_component(ComponentKind::VoltageSource, (20, 20));
+        assert_eq!(s.component_at((0.5, 0.5)), Some(r));
+        // Topmost wins: V placed later, but it isn't at this point.
+        assert_eq!(s.component_at((20.0, 21.0)), Some(v));
+        assert_eq!(s.component_at((100.0, 100.0)), None);
+
+        let all = s.components_in_rect((-5.0, -5.0), (30.0, 30.0));
+        assert_eq!(all.len(), 2);
+        let only_r = s.components_in_rect((-5.0, -5.0), (5.0, 5.0));
+        assert_eq!(only_r, vec![r]);
+    }
+}

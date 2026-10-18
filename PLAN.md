@@ -43,17 +43,23 @@ installers/packaging, web build.
 
 ## Module layout
 
+The crate splits into a GUI-free library (`src/lib.rs`, unit/integration
+testable without a display) and the GUI binary on top of it.
+
 ```
-src/
+Library (rspice::):
+  schematic/     model: Component, Rotation, Schematic (grid coords, bounds)
+  sim/           ngspice runner (spawn, stream stdout/stderr, cancel)
+  sim/rawfile.rs ASCII rawfile parser → RawFile { variables, data }
+  netlist/       schematic → SPICE netlist text        (ticket 05)
+  analysis.rs    analysis settings and .op/.dc/.ac/.tran lines (ticket 08)
+  project/       JSON save/load, app config             (ticket 07)
+
+Binary (src/main.rs):
   main.rs        eframe bootstrap
   app.rs         AppState, panel layout, menu bar
-  schematic/     model: Component, Wire, connectivity (union-find)
-  editor/        canvas: grid, pan/zoom, tools (select/place/wire/label/delete)
-  netlist/       schematic → SPICE netlist text
-  sim/           ngspice runner (spawn, stream stdout/stderr, cancel)
-  rawfile/       ASCII rawfile parser → Signal { name, values }
-  plot/          waveform panel, trace selection
-  project/       JSON save/load, app config (ngspice path)
+  editor.rs      canvas: grid, pan/zoom, tools (select/place), symbol drawing
+  plot/          waveform panel, trace selection          (lives in app.rs for now)
 ```
 
 Dependencies: `eframe`, `egui_plot`, `serde`, `serde_json`, `rfd` (file

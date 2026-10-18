@@ -1,0 +1,514 @@
+//! Schematic → SPICE netlist generation and pre-run validation.
+//!
+//! Net names are derived from connectivity: the net containing a ground
+//! symbol becomes `0`, every other net gets `net0`, `net1`, … in a
+//! geometry-stable order (topmost-leftmost point first). Ground symbols
+//! emit no netlist line; their pins only define node `0`.
+
+use std::collections::HashMap;
+
+use crate::analysis::Analyses;
+use crate::schematic::nets::{Net, NetMap, compute_nets};
+use crate::schematic::{ComponentKind, GridPos, Schematic};
+
+/// Problems found while generating the netlist.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Validation {
+    /// Fatal problems: the netlist will not simulate as written.
+    pub errors: Vec<String>,
+    /// Non-fatal problems: the netlist simulates, but probably not as drawn.
+    pub warnings: Vec<String>,
+}
+
+impl Validation {
+    pub fn has_errors(&self) -> bool {
+        !self.errors.is_empty()
+    }
+
+    pub fn is_clean(&self) -> bool {
+        self.errors.is_empty() && self.warnings.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Netlist {
+    /// SPICE deck text, ending in `.end`.
+    pub text: String,
+    pub validation: Validation,
+}
+
+impl Netlist {
+    /// Deck for an actual ngspice batch run: the circuit, one `analysis`
+    /// line (see [`crate::analysis::AnalysisKind::spice_line`]), and the
+    /// `.control` block that writes an ASCII `output.raw` into the process
+    /// working directory.
+    pub fn run_deck(&self, analysis: &str) -> String {
+        let circuit = self
+            .text
+            .strip_suffix(".end\n")
+            .or_else(|| self.text.strip_suffix(".end"))
+            .unwrap_or(&self.text)
+            .trim_end();
+        format!(
+            "{circuit}\n\
+             {analysis}\n\
+             .control\n  set filetype=ascii\n  run\n  write output.raw\n.endc\n.end\n"
+        )
+    }
+
+    /// Circuit text plus every enabled analysis line, for the preview pane.
+    pub fn with_analyses(mut self, analyses: &Analyses) -> Netlist {
+        let lines: Vec<String> = analyses
+            .enabled()
+            .into_iter()
+            .map(|kind| kind.spice_line(analyses))
+            .collect();
+        if lines.is_empty() {
+            return self;
+        }
+        let body = self
+            .text
+            .strip_suffix(".end\n")
+            .or_else(|| self.text.strip_suffix(".end"))
+            .unwrap_or(&self.text)
+            .trim_end();
+        self.text = format!("{body}\n{}\n.end\n", lines.join("\n"));
+        self
+    }
+}
+
+/// Compile the schematic to SPICE netlist text and collect validation
+/// messages. The text is best-effort even when `validation` reports errors,
+/// so the preview panel always has something to show.
+pub fn generate(s: &Schematic) -> Netlist {
+    let map = compute_nets(s);
+    let names = net_names(s, &map);
+
+    let mut pin_net: HashMap<(u64, usize), &str> = HashMap::new();
+    for (i, net) in map.nets.iter().enumerate() {
+        for &(cid, pidx) in &net.pins {
+            pin_net.insert((cid, pidx), names[i].as_str());
+        }
+    }
+
+    let mut validation = Validation::default();
+    if !s
+        .components()
+        .iter()
+        .any(|c| c.kind == ComponentKind::Ground)
+    {
+        validation
+            .errors
+            .push("no ground: place a GND symbol so node 0 is defined".to_string());
+    }
+
+    let mut lines = vec!["* rspice netlist".to_string()];
+    for c in s.components() {
+        if c.kind == ComponentKind::Ground {
+            continue;
+        }
+        let base_value = c.spice_value();
+        let base_value = base_value.trim();
+        if c.waveform.is_none() || !c.kind.is_source() {
+            if base_value.is_empty() {
+                validation
+                    .errors
+                    .push(format!("{}: missing value", c.designator));
+            } else if !value_is_valid(c.kind, base_value) {
+                validation
+                    .errors
+                    .push(format!("{}: invalid value '{base_value}'", c.designator));
+            }
+        }
+        let mut value = base_value.to_string();
+        if c.kind.is_source() && !c.ac_amplitude.trim().is_empty() {
+            let ac = c.ac_amplitude.trim();
+            if parse_value(ac).is_none() {
+                validation
+                    .errors
+                    .push(format!("{}: invalid AC amplitude '{ac}'", c.designator));
+            }
+            value = format!("{base_value} AC {ac}");
+        }
+        let nodes: Vec<&str> = (0..c.kind.pins().len())
+            .map(|i| pin_net.get(&(c.id, i)).copied().unwrap_or("?"))
+            .collect();
+        lines.push(format!("{} {} {}", c.designator, nodes.join(" "), value));
+    }
+    lines.push(".end".to_string());
+
+    for &(cid, pidx, _) in &map.unconnected_pins {
+        let designator = s
+            .component(cid)
+            .map(|c| c.designator.as_str())
+            .unwrap_or("?");
+        validation
+            .warnings
+            .push(format!("{designator}: pin {} is unconnected", pidx + 1));
+    }
+
+    Netlist {
+        text: lines.join("\n") + "\n",
+        validation,
+    }
+}
+
+/// Parse a SPICE numeric value with an optional engineering suffix
+/// (`k`, `meg`, `m`, `u`/`µ`, `n`, `p`, `f`, `g`, `t`). Trailing unit
+/// letters are ignored, matching SPICE's own value parser.
+pub fn parse_value(raw: &str) -> Option<f64> {
+    let s = raw.trim().replace(['µ', 'μ'], "u");
+    if s.is_empty() {
+        return None;
+    }
+    let lower = s.to_ascii_lowercase();
+    const SUFFIXES: [(&str, f64); 9] = [
+        ("meg", 1e6),
+        ("t", 1e12),
+        ("g", 1e9),
+        ("k", 1e3),
+        ("m", 1e-3),
+        ("u", 1e-6),
+        ("n", 1e-9),
+        ("p", 1e-12),
+        ("f", 1e-15),
+    ];
+    for (suffix, multiplier) in SUFFIXES {
+        if let Some(pos) = lower.find(suffix) {
+            let number = &s[..pos];
+            if let Ok(v) = number.parse::<f64>() {
+                return Some(v * multiplier);
+            }
+        }
+    }
+    s.parse::<f64>().ok()
+}
+
+/// A value is valid if it parses as a number, or — for sources — if it is a
+/// SPICE function form such as `DC 1`, `SIN(0 1 1k)` or `PULSE(...)`.
+fn value_is_valid(kind: ComponentKind, value: &str) -> bool {
+    if parse_value(value).is_some() {
+        return true;
+    }
+    if matches!(
+        kind,
+        ComponentKind::VoltageSource | ComponentKind::CurrentSource
+    ) {
+        let v = value.to_ascii_lowercase();
+        return ["dc ", "ac ", "sin", "pulse", "pwl", "exp", "sffm"]
+            .iter()
+            .any(|prefix| v.starts_with(prefix));
+    }
+    false
+}
+
+/// One name per net in `map`, index-aligned with `map.nets`.
+fn net_names(s: &Schematic, map: &NetMap) -> Vec<String> {
+    let mut names = vec![String::new(); map.nets.len()];
+    let mut rest = Vec::new();
+    for (i, net) in map.nets.iter().enumerate() {
+        let is_ground = net.pins.iter().any(|&(cid, _)| {
+            s.component(cid)
+                .is_some_and(|c| c.kind == ComponentKind::Ground)
+        });
+        if is_ground {
+            names[i] = "0".to_string();
+        } else {
+            rest.push((i, net_key(s, net)));
+        }
+    }
+    rest.sort_by_key(|&(i, key)| (key, i));
+    for (n, (i, _)) in rest.into_iter().enumerate() {
+        names[i] = format!("net{n}");
+    }
+    names
+}
+
+/// Topmost-leftmost point in the net, used to make auto names stable
+/// regardless of wire insertion order.
+fn net_key(s: &Schematic, net: &Net) -> GridPos {
+    let mut key: Option<GridPos> = None;
+    let mut visit = |p: GridPos| {
+        key = Some(match key {
+            Some(k) if (k.1, k.0) <= (p.1, p.0) => k,
+            _ => p,
+        });
+    };
+    for &(cid, pidx) in &net.pins {
+        if let Some(c) = s.component(cid)
+            && let Some(&p) = c.pin_positions().get(pidx)
+        {
+            visit(p);
+        }
+    }
+    for &wid in &net.wires {
+        if let Some(w) = s.wire(wid) {
+            visit(w.start);
+            visit(w.end);
+        }
+    }
+    key.unwrap_or((0, 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schematic::{PulseParams, Rotation, SinParams, Waveform};
+
+    fn wire(s: &mut Schematic, a: GridPos, b: GridPos) {
+        assert!(s.add_wire(a, b).is_some(), "wire {a:?}-{b:?} rejected");
+    }
+
+    /// V1 — R1 — C1 low-pass with C1 to ground: nets `net0` (in),
+    /// `net1` (out), `0`.
+    fn rc_lowpass() -> Schematic {
+        let mut s = Schematic::new();
+        s.add_component(ComponentKind::VoltageSource, (0, 0)); // (0,-3) (0,3)
+        s.add_component(ComponentKind::Resistor, (10, -8)); // (7,-8) (13,-8)
+        let c = s.add_component(ComponentKind::Capacitor, (10, 8)); // rot R90
+        s.component_mut(c).unwrap().rotation = Rotation::R90; // (10,5) (10,11)
+        s.add_component(ComponentKind::Ground, (0, 8)); // (0,8)
+
+        wire(&mut s, (0, -3), (0, -8));
+        wire(&mut s, (0, -8), (7, -8));
+        wire(&mut s, (13, -8), (13, 5));
+        wire(&mut s, (13, 5), (10, 5));
+        wire(&mut s, (0, 3), (0, 8));
+        wire(&mut s, (10, 11), (10, 12));
+        wire(&mut s, (10, 12), (0, 12));
+        wire(&mut s, (0, 12), (0, 8));
+        s
+    }
+
+    #[test]
+    fn rc_lowpass_compiles_to_expected_netlist() {
+        let netlist = generate(&rc_lowpass());
+        assert_eq!(
+            netlist.text,
+            "* rspice netlist\n\
+             V1 net0 0 1 AC 1\n\
+             R1 net0 net1 1k\n\
+             C1 net1 0 1u\n\
+             .end\n"
+        );
+        assert_eq!(netlist.validation, Validation::default());
+    }
+
+    #[test]
+    fn auto_net_names_do_not_depend_on_wire_order() {
+        let a = generate(&rc_lowpass());
+
+        let mut s = rc_lowpass();
+        let mut reversed: Vec<(GridPos, GridPos)> =
+            s.wires().iter().map(|w| (w.start, w.end)).collect();
+        reversed.reverse();
+        let ids: Vec<u64> = s.wires().iter().map(|w| w.id).collect();
+        s.remove_wires(&ids.into_iter().collect());
+        for (start, end) in reversed {
+            wire(&mut s, start, end);
+        }
+
+        assert_eq!(generate(&s).text, a.text);
+    }
+
+    #[test]
+    fn missing_ground_is_an_error() {
+        let mut s = Schematic::new();
+        let r = s.add_component(ComponentKind::Resistor, (0, 0));
+        let d = s.add_component(ComponentKind::Resistor, (10, 0));
+        wire(&mut s, (3, 0), (7, 0));
+        assert!(generate(&s).validation.has_errors());
+        let v = generate(&s).validation;
+        assert!(v.errors.iter().any(|e| e.contains("no ground")), "{v:?}");
+        assert_eq!(s.component(r).unwrap().designator, "R1");
+        assert_eq!(s.component(d).unwrap().designator, "R2");
+    }
+
+    #[test]
+    fn empty_and_invalid_values_are_errors() {
+        let mut s = Schematic::new();
+        s.add_component(ComponentKind::Ground, (0, 0));
+        let r = s.add_component(ComponentKind::Resistor, (5, 0));
+        s.component_mut(r).unwrap().value = String::new();
+        let v = generate(&s).validation;
+        assert!(
+            v.errors.iter().any(|e| e.contains("R1: missing value")),
+            "{v:?}"
+        );
+
+        s.component_mut(r).unwrap().value = "1x2".to_string();
+        let v = generate(&s).validation;
+        assert!(
+            v.errors.iter().any(|e| e.contains("R1: invalid value")),
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn source_waveform_values_are_valid() {
+        let mut s = Schematic::new();
+        s.add_component(ComponentKind::Ground, (0, 0));
+        let v = s.add_component(ComponentKind::VoltageSource, (5, 0));
+        for text in ["DC 1", "SIN(0 1 1k)", "PULSE(0 5 1u 1u 1u 1m 2m)"] {
+            s.component_mut(v).unwrap().value = text.to_string();
+            let validation = generate(&s).validation;
+            assert!(
+                !validation.errors.iter().any(|e| e.contains("V1")),
+                "{text}: {validation:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unconnected_pins_are_warnings() {
+        let mut s = Schematic::new();
+        // Ground sits on the resistor's right pin, so only the left pin
+        // (pin 1) is dangling.
+        s.add_component(ComponentKind::Ground, (3, 0));
+        s.add_component(ComponentKind::Resistor, (0, 0));
+        let v = generate(&s).validation;
+        assert!(!v.has_errors(), "{v:?}");
+        assert_eq!(v.warnings.len(), 1, "{v:?}");
+        assert!(v.warnings[0].starts_with("R1: pin 1"), "{v:?}");
+    }
+
+    #[test]
+    fn parses_engineering_suffixes() {
+        let cases = [
+            ("1k", 1e3),
+            ("2.2k", 2.2e3),
+            ("1meg", 1e6),
+            ("1MEG", 1e6),
+            ("1m", 1e-3),
+            ("0.5m", 5e-4),
+            ("10u", 1e-5),
+            ("10µ", 1e-5),
+            ("10μ", 1e-5),
+            ("4.7n", 4.7e-9),
+            ("22p", 22e-12),
+            ("3f", 3e-15),
+            ("1g", 1e9),
+            ("1t", 1e12),
+            ("1e3", 1e3),
+            ("-2.5", -2.5),
+            ("1kohm", 1e3),
+        ];
+        for (text, expected) in &cases {
+            let got = parse_value(text).unwrap_or_else(|| panic!("{text} did not parse"));
+            assert!(
+                (got - expected).abs() <= expected.abs() * 1e-12,
+                "{text} → {got}"
+            );
+        }
+        assert_eq!(parse_value("1x"), None);
+        assert_eq!(parse_value(""), None);
+        assert_eq!(parse_value("  "), None);
+        assert_eq!(parse_value("abc"), None);
+    }
+
+    #[test]
+    fn ground_net_is_named_zero() {
+        let s = rc_lowpass();
+        let netlist = generate(&s);
+        assert!(netlist.text.contains("C1 net1 0 "), "{}", netlist.text);
+        assert!(netlist.text.contains("V1 net0 0 "), "{}", netlist.text);
+    }
+
+    #[test]
+    fn run_deck_inserts_analysis_and_control_block() {
+        let deck = generate(&rc_lowpass()).run_deck(".tran 1u 10m uic");
+        assert_eq!(
+            deck,
+            "* rspice netlist\n\
+             V1 net0 0 1 AC 1\n\
+             R1 net0 net1 1k\n\
+             C1 net1 0 1u\n\
+             .tran 1u 10m uic\n\
+             .control\n\
+             \x20 set filetype=ascii\n\
+             \x20 run\n\
+             \x20 write output.raw\n\
+             .endc\n\
+             .end\n"
+        );
+        assert_eq!(deck.lines().filter(|l| *l == ".end").count(), 1);
+    }
+
+    #[test]
+    fn with_analyses_inserts_enabled_lines_before_end() {
+        let analyses = Analyses {
+            op: true,
+            ac: crate::analysis::AcAnalysis {
+                enabled: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let netlist = generate(&rc_lowpass()).with_analyses(&analyses);
+        assert_eq!(
+            netlist.text,
+            "* rspice netlist\n\
+             V1 net0 0 1 AC 1\n\
+             R1 net0 net1 1k\n\
+             C1 net1 0 1u\n\
+             .op\n\
+             .ac dec 10 1 1meg\n\
+             .tran 1u 10m uic\n\
+             .end\n"
+        );
+    }
+
+    #[test]
+    fn source_waveforms_compile_to_spice_syntax() {
+        let mut s = rc_lowpass();
+        let v1 = s.components()[0].id;
+        let c1 = s.components()[2].id;
+        s.component_mut(v1).unwrap().waveform = Some(Waveform::Sin(SinParams {
+            offset: "0".into(),
+            amplitude: "2".into(),
+            freq: "1k".into(),
+            delay: "0".into(),
+            theta: "0".into(),
+        }));
+        let text = generate(&s).text;
+        assert!(text.contains("V1 net0 0 SIN(0 2 1k 0 0) AC 1\n"), "{text}");
+        assert!(text.contains("C1 net1 0 1u\n"), "{text}");
+
+        s.component_mut(v1).unwrap().waveform = Some(Waveform::Pulse(PulseParams {
+            initial: "0".into(),
+            pulsed: "5".into(),
+            delay: "1u".into(),
+            rise: "1u".into(),
+            fall: "1u".into(),
+            width: "1m".into(),
+            period: "2m".into(),
+        }));
+        let text = generate(&s).text;
+        assert!(
+            text.contains("V1 net0 0 PULSE(0 5 1u 1u 1u 1m 2m) AC 1\n"),
+            "{text}"
+        );
+        assert_eq!(s.component(c1).unwrap().value, "1u");
+    }
+
+    #[test]
+    fn current_source_waveforms_compile() {
+        let mut s = Schematic::new();
+        s.add_component(ComponentKind::Ground, (0, 0));
+        let i1 = s.add_component(ComponentKind::CurrentSource, (5, 0));
+        assert!(s.add_wire((5, 3), (0, 3)).is_some());
+        assert!(s.add_wire((0, 3), (0, 0)).is_some());
+        s.component_mut(i1).unwrap().waveform = Some(Waveform::Sin(SinParams {
+            offset: "0".into(),
+            amplitude: "1m".into(),
+            freq: "10k".into(),
+            delay: "0".into(),
+            theta: "0".into(),
+        }));
+        let text = generate(&s).text;
+        assert!(
+            text.contains("I1 net0 0 SIN(0 1m 10k 0 0) AC 1\n"),
+            "{text}"
+        );
+    }
+}

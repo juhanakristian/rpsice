@@ -1,4 +1,5 @@
 mod app;
+mod editor;
 
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();

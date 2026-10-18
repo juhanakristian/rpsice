@@ -164,6 +164,55 @@ impl RawFile {
         Some(self.data[idx].iter().map(|v| v.real()).collect())
     }
 
+    /// Imaginary parts of the named variable's series (zero for real
+    /// plots).
+    pub fn imag_series(&self, name: &str) -> Option<Vec<f64>> {
+        let idx = self.variables.iter().position(|v| v.name == name)?;
+        Some(
+            self.data[idx]
+                .iter()
+                .map(|v| match v {
+                    Value::Real(_) => 0.0,
+                    Value::Complex(_, im) => *im,
+                })
+                .collect(),
+        )
+    }
+
+    /// Magnitude of the named series (AC output).
+    pub fn magnitude_series(&self, name: &str) -> Option<Vec<f64>> {
+        let idx = self.variables.iter().position(|v| v.name == name)?;
+        Some(
+            self.data[idx]
+                .iter()
+                .map(|v| match v {
+                    Value::Real(re) => re.abs(),
+                    Value::Complex(re, im) => (re * re + im * im).sqrt(),
+                })
+                .collect(),
+        )
+    }
+
+    /// Phase of the named series in degrees (AC output).
+    pub fn phase_series(&self, name: &str) -> Option<Vec<f64>> {
+        let idx = self.variables.iter().position(|v| v.name == name)?;
+        Some(
+            self.data[idx]
+                .iter()
+                .map(|v| match v {
+                    Value::Real(re) => {
+                        if *re < 0.0 {
+                            180.0
+                        } else {
+                            0.0
+                        }
+                    }
+                    Value::Complex(re, im) => im.atan2(*re).to_degrees(),
+                })
+                .collect(),
+        )
+    }
+
     /// Number of data points per variable.
     pub fn num_points(&self) -> usize {
         self.data.first().map_or(0, Vec::len)
@@ -258,7 +307,7 @@ Values:
         assert_eq!(raw.x_values(), vec![1e-8, 2e-8, 4e-8]);
         let vout = raw.real_series("v(out)").unwrap();
         assert!((vout[2] - 3.999910001599974e-05).abs() < 1e-18);
-        assert!((raw.real_series("i(v1)").unwrap()[0] - -9.999900000999991e-04).abs() < 1e-18);
+        assert!((raw.real_series("i(v1)").unwrap()[0] - -9.99990000099999e-04).abs() < 1e-18);
         assert_eq!(raw.real_series("v(nope)"), None);
     }
 
@@ -274,12 +323,55 @@ Values:
         // Complex value preserved: real part available via real_series.
         match raw.data[2][1] {
             Value::Complex(re, im) => {
-                assert!((re - 9.998167909893710e-01).abs() < 1e-15);
+                assert!((re - 9.99816790989371e-01).abs() < 1e-15);
                 assert!((im - -1.353423234200225e-02).abs() < 1e-16);
             }
             Value::Real(v) => panic!("expected complex, got {v}"),
         }
         assert!((raw.real_series("v(out)").unwrap()[0] - 9.999605231408795e-01).abs() < 1e-15);
+    }
+
+    #[test]
+    fn derives_ac_magnitude_and_phase() {
+        let raw = RawFile::parse(AC_SAMPLE).unwrap();
+        let mag = raw.magnitude_series("v(out)").unwrap();
+        assert!((mag[0] - 1.0).abs() < 1e-4, "{}", mag[0]);
+        let phase = raw.phase_series("v(out)").unwrap();
+        // Slight lag: imag is negative.
+        assert!(phase[0] < 0.0 && phase[0] > -1.0);
+        assert_eq!(
+            raw.imag_series("v(out)").unwrap()[0],
+            -6.282937266758386e-03
+        );
+    }
+
+    const OP_SAMPLE: &str = "\
+Title: * divider op
+Date: Sun Oct 18 23:15:10  2026
+Command: ngspice-47, Build
+Plotname: Operating Point
+Flags: real
+No. Variables: 3
+No. Points: 1
+Variables:
+\t0\tv(in)\tvoltage
+\t1\tv(out)\tvoltage
+\t2\ti(v1)\tcurrent
+Values:
+ 0\t1.000000000000000e+00
+\t5.000000000000000e-01
+\t-5.000000000000000e-04
+";
+
+    #[test]
+    fn parses_operating_point_rawfile() {
+        let raw = RawFile::parse(OP_SAMPLE).unwrap();
+        assert_eq!(raw.plotname, "Operating Point");
+        assert_eq!(raw.num_points(), 1);
+        assert_eq!(raw.variables[0].name, "v(in)");
+        assert_eq!(raw.variables[2].kind, "current");
+        assert_eq!(raw.real_series("v(out)").unwrap(), vec![0.5]);
+        assert_eq!(raw.real_series("i(v1)").unwrap(), vec![-5e-4]);
     }
 
     #[test]

@@ -64,6 +64,14 @@ impl SimHandle {
         self.inner.lock().unwrap().log.clone()
     }
 
+    /// Append a UI-level message to the console (file errors, settings
+    /// notices) without starting a run.
+    pub fn note(&self, text: impl AsRef<str>) {
+        let mut s = self.inner.lock().unwrap();
+        s.log.push_str(text.as_ref());
+        s.log.push('\n');
+    }
+
     /// Take the finished run's result, leaving `None` behind.
     pub fn take_result(&self) -> Option<Result<RawFile, String>> {
         self.inner.lock().unwrap().result.take()
@@ -219,13 +227,90 @@ fn run_deck(
         return Err(anyhow!("cancelled by user"));
     }
     if !status.success() {
+        let culprit = {
+            let s = inner.lock().unwrap();
+            offending_netlist_line(&s.log, deck)
+        };
+        let detail = culprit
+            .map(|c| format!("\n  offending {c}"))
+            .unwrap_or_default();
         return Err(anyhow!(
-            "ngspice exited with {status}; see console output above"
+            "ngspice exited with {status}; see console output above{detail}"
         ));
     }
 
     let raw_path = dir.path().join("output.raw");
-    let text = std::fs::read_to_string(&raw_path)
-        .with_context(|| format!("ngspice produced no {}", raw_path.display()))?;
+    let text = std::fs::read_to_string(&raw_path).with_context(|| {
+        let s = inner.lock().unwrap();
+        match ngspice_error_excerpt(&s.log) {
+            Some(err) => format!("ngspice produced no {} ({err})", raw_path.display()),
+            None => format!("ngspice produced no {}", raw_path.display()),
+        }
+    })?;
     Ok(RawFile::parse(&text)?)
+}
+
+/// Extract the netlist line ngspice blamed (`Error on line N or its
+/// substitute:`), formatted for the failure message.
+fn offending_netlist_line(log: &str, deck: &str) -> Option<String> {
+    let marker = "Error on line ";
+    let idx = log.rfind(marker)?;
+    let rest = &log[idx + marker.len()..];
+    let num: usize = rest
+        .split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()?;
+    if num == 0 {
+        return None;
+    }
+    let line = deck.lines().nth(num - 1)?.trim();
+    if line.is_empty() || line == ".end" {
+        return None;
+    }
+    Some(format!("netlist line {num}: {line}"))
+}
+
+/// Last ngspice error line in the log, for runs that exit cleanly but
+/// produce no rawfile (e.g. `Fatal error: instance v1 is a shorted VSRC`).
+fn ngspice_error_excerpt(log: &str) -> Option<String> {
+    log.lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.starts_with("Fatal error:") || line.starts_with("Error"))
+        .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_offending_netlist_line() {
+        let deck = "* test\nV1 in 0 DC 1\nR1 in out 1k\nR1 out 0 1k\n.end\n";
+        let log = "Circuit: * test\n\nError on line 4 or its substitute:\n  r1 out 0 1k\n\
+                   device already exists, bail out\n";
+        assert_eq!(
+            offending_netlist_line(log, deck).as_deref(),
+            Some("netlist line 4: R1 out 0 1k")
+        );
+    }
+
+    #[test]
+    fn offending_line_needs_a_usable_marker() {
+        let deck = "* test\nV1 in 0 DC 1\n.end\n";
+        assert_eq!(offending_netlist_line("no marker here", deck), None);
+        assert_eq!(offending_netlist_line("Error on line 99:\n", deck), None);
+        assert_eq!(offending_netlist_line("Error on line 0:\n", deck), None);
+    }
+
+    #[test]
+    fn picks_last_error_line_for_excerpt() {
+        let log = "Error: old\nnoise\nFatal error: instance v1 is a shorted VSRC\nmore noise\n";
+        assert_eq!(
+            ngspice_error_excerpt(log).as_deref(),
+            Some("Fatal error: instance v1 is a shorted VSRC")
+        );
+        assert_eq!(ngspice_error_excerpt("all fine"), None);
+    }
 }
