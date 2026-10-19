@@ -290,3 +290,92 @@ fn generated_rc_op_and_dc_sweep_run() {
         assert!((input - output).abs() < 1e-9, "{input} → {output}");
     }
 }
+
+/// Every bundled example must load from its project file and simulate.
+#[test]
+fn bundled_examples_parse_and_simulate() {
+    if !ngspice_available() {
+        return;
+    }
+    let examples = [
+        (
+            "voltage divider",
+            include_str!("../examples/voltage_divider.json"),
+            false,
+        ),
+        (
+            "rc low-pass",
+            include_str!("../examples/rc_lowpass.json"),
+            true,
+        ),
+        (
+            "rlc resonator",
+            include_str!("../examples/rlc_resonator.json"),
+            true,
+        ),
+    ];
+    for (name, json, has_ac) in examples {
+        let schematic = rspice::project::from_json(json).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let netlist = generate(&schematic);
+        assert!(
+            netlist.validation.is_clean(),
+            "{name}: {:?}",
+            netlist.validation
+        );
+
+        let transient = run_analysis(&schematic, &Analyses::default(), AnalysisKind::Tran);
+        assert!(
+            transient.num_points() > 10,
+            "{name}: only {} transient points",
+            transient.num_points()
+        );
+
+        if has_ac {
+            let analyses = Analyses {
+                ac: AcAnalysis {
+                    enabled: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let ac = run_analysis(&schematic, &analyses, AnalysisKind::Ac);
+            assert!(
+                ac.num_points() > 40,
+                "{name}: only {} AC points",
+                ac.num_points()
+            );
+        }
+    }
+}
+
+/// The v0.1 acceptance path: load the RC example, run TRAN and AC, save the
+/// project, reopen it, and run again.
+#[test]
+fn v0_1_acceptance_save_reload_rerun() {
+    if !ngspice_available() {
+        return;
+    }
+    let mut schematic =
+        rspice::project::from_json(include_str!("../examples/rc_lowpass.json")).expect("example");
+    let analyses = Analyses {
+        ac: AcAnalysis {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let transient = run_analysis(&schematic, &analyses, AnalysisKind::Tran);
+    let ac = run_analysis(&schematic, &analyses, AnalysisKind::Ac);
+    assert!(transient.real_series("v(net1)").is_some());
+    let magnitude = ac.magnitude_series("v(net1)").expect("AC magnitude");
+    assert!(*magnitude.last().unwrap() < *magnitude.first().unwrap());
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("rc.json");
+    rspice::project::save(&path, &schematic).expect("save");
+    schematic = rspice::project::load(&path).expect("reload");
+
+    let rerun = run_analysis(&schematic, &analyses, AnalysisKind::Tran);
+    assert_eq!(transient.num_points(), rerun.num_points());
+}

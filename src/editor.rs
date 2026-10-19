@@ -18,6 +18,8 @@ use rspice::schematic::{
 const GRID_PX: f32 = 10.0;
 const MIN_ZOOM: f32 = 0.2;
 const MAX_ZOOM: f32 = 12.0;
+/// Maximum snapshot depth for undo.
+const UNDO_LIMIT: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
@@ -27,10 +29,12 @@ enum Tool {
 }
 
 enum Drag {
-    /// Moving the selection: original positions + drag start (world).
+    /// Moving the selection: original positions + drag start (world) and
+    /// the schematic state before the drag (committed as one undo step).
     Move {
         start: (f32, f32),
         originals: Vec<(u64, GridPos)>,
+        before: Schematic,
     },
     /// Rubber-band selection from `start` (world).
     Marquee { start: (f32, f32) },
@@ -105,6 +109,8 @@ pub struct Editor {
     /// In-progress wire chain anchor (Wire tool).
     wire_anchor: Option<GridPos>,
     wire_selection: HashSet<u64>,
+    undo: Vec<Schematic>,
+    redo: Vec<Schematic>,
 }
 
 impl Default for Editor {
@@ -121,6 +127,8 @@ impl Default for Editor {
             hover: None,
             wire_anchor: None,
             wire_selection: HashSet::new(),
+            undo: Vec::new(),
+            redo: Vec::new(),
         }
     }
 }
@@ -130,19 +138,88 @@ impl Editor {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.toolbar(ui);
         ui.separator();
+        egui::Panel::bottom("editor_status_bar").show(ui, |ui| self.status_bar(ui));
         self.canvas(ui);
         self.edit_dialog(ui.ctx());
+    }
+
+    fn status_bar(&self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let tool = match self.tool {
+                Tool::Select => "Select".to_string(),
+                Tool::Place(kind) => format!("Place {}", kind.prefix()),
+                Tool::Wire => "Wire".to_string(),
+            };
+            ui.label(format!("Tool: {tool}"));
+            ui.separator();
+            match self.hover {
+                Some((x, y)) => ui.label(format!("grid ({x}, {y})")),
+                None => ui.label("grid (—, —)"),
+            };
+            if self.wire_anchor.is_some() {
+                ui.separator();
+                ui.label("wire in progress — Esc to end");
+            }
+        });
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    /// Restore the previous snapshot.
+    pub fn undo(&mut self) {
+        let Some(previous) = self.undo.pop() else {
+            return;
+        };
+        let current = std::mem::replace(&mut self.schematic, previous);
+        self.redo.push(current);
+        self.clear_transient_state();
+    }
+
+    /// Re-apply the most recently undone snapshot.
+    pub fn redo(&mut self) {
+        let Some(next) = self.redo.pop() else {
+            return;
+        };
+        let current = std::mem::replace(&mut self.schematic, next);
+        self.undo.push(current);
+        self.clear_transient_state();
+    }
+
+    /// Snapshot the schematic before a mutation.
+    fn push_undo(&mut self) {
+        self.record_undo(self.schematic.clone());
+    }
+
+    /// Push an already-captured pre-mutation snapshot.
+    fn record_undo(&mut self, before: Schematic) {
+        if self.undo.len() >= UNDO_LIMIT {
+            self.undo.remove(0);
+        }
+        self.undo.push(before);
+        self.redo.clear();
+    }
+
+    fn clear_transient_state(&mut self) {
+        self.selection.clear();
+        self.wire_selection.clear();
+        self.drag = None;
+        self.dialog = None;
+        self.wire_anchor = None;
     }
 
     /// Replace the whole schematic (New/Open) and drop UI state that refers
     /// to the old item ids.
     pub fn replace_schematic(&mut self, schematic: Schematic) {
         self.schematic = schematic;
-        self.selection.clear();
-        self.wire_selection.clear();
-        self.drag = None;
-        self.dialog = None;
-        self.wire_anchor = None;
+        self.undo.clear();
+        self.redo.clear();
+        self.clear_transient_state();
         self.tool = Tool::Select;
     }
 
@@ -182,9 +259,6 @@ impl Editor {
                     self.zoom = 1.0;
                 }
                 ui.label(format!("{:.0}%", self.zoom * 100.0));
-                if let Some(g) = self.hover {
-                    ui.label(format!("({},{})", g.0, g.1));
-                }
             });
         });
     }
@@ -222,6 +296,21 @@ impl Editor {
         }
 
         // --- Keyboard ---
+        if !ctx.egui_wants_keyboard_input() {
+            let (undo, redo) = ctx.input(|i| {
+                let command = i.modifiers.command || i.modifiers.ctrl;
+                (
+                    command && !i.modifiers.shift && i.key_pressed(Key::Z),
+                    command
+                        && ((i.modifiers.shift && i.key_pressed(Key::Z)) || i.key_pressed(Key::Y)),
+                )
+            });
+            if undo {
+                self.undo();
+            } else if redo {
+                self.redo();
+            }
+        }
         if response.contains_pointer() && !ctx.egui_wants_keyboard_input() {
             if ctx.input(|i| i.key_pressed(Key::Escape)) {
                 match self.tool {
@@ -250,16 +339,22 @@ impl Editor {
                 match self.tool {
                     Tool::Place(_) => self.place_rotation = self.place_rotation.cw(),
                     Tool::Select => {
-                        for &id in &self.selection {
-                            if let Some(c) = self.schematic.component_mut(id) {
-                                c.rotation = c.rotation.cw();
+                        if !self.selection.is_empty() {
+                            self.push_undo();
+                            for &id in &self.selection {
+                                if let Some(c) = self.schematic.component_mut(id) {
+                                    c.rotation = c.rotation.cw();
+                                }
                             }
                         }
                     }
                     Tool::Wire => {}
                 }
             }
-            if ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace)) {
+            if ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
+                && (!self.selection.is_empty() || !self.wire_selection.is_empty())
+            {
+                self.push_undo();
                 self.schematic.remove_components(&self.selection);
                 self.schematic.remove_wires(&self.wire_selection);
                 self.selection.clear();
@@ -283,14 +378,20 @@ impl Editor {
                             .iter()
                             .filter_map(|&id| self.schematic.component(id).map(|c| (id, c.pos)))
                             .collect();
-                        Some(Drag::Move { start, originals })
+                        Some(Drag::Move {
+                            start,
+                            originals,
+                            before: self.schematic.clone(),
+                        })
                     }
                     None => Some(Drag::Marquee { start }),
                 };
             }
             if response.dragged_by(PointerButton::Primary)
                 && let Some(cur_screen) = response.interact_pointer_pos()
-                && let Some(Drag::Move { start, originals }) = &self.drag
+                && let Some(Drag::Move {
+                    start, originals, ..
+                }) = &self.drag
             {
                 let cur = self.screen_to_world(rect, cur_screen);
                 let delta = (
@@ -303,22 +404,40 @@ impl Editor {
                     }
                 }
             }
-            if response.drag_stopped_by(PointerButton::Primary)
-                && let Some(Drag::Marquee { start }) = self.drag.take()
-                && let Some(cur_screen) = response.interact_pointer_pos()
-            {
-                let cur = self.screen_to_world(rect, cur_screen);
-                let lo = (start.0.min(cur.0), start.1.min(cur.1));
-                let hi = (start.0.max(cur.0), start.1.max(cur.1));
-                let found = self.schematic.components_in_rect(lo, hi);
-                let found_wires = self.schematic.wires_in_rect(lo, hi);
-                let shift = ctx.input(|i| i.modifiers.shift);
-                if shift {
-                    self.selection.extend(found);
-                    self.wire_selection.extend(found_wires);
-                } else {
-                    self.selection = found.into_iter().collect();
-                    self.wire_selection = found_wires.into_iter().collect();
+            if response.drag_stopped_by(PointerButton::Primary) {
+                let cur = response
+                    .interact_pointer_pos()
+                    .map(|pos| self.screen_to_world(rect, pos));
+                match self.drag.take() {
+                    Some(Drag::Marquee { start }) => {
+                        if let Some(cur) = cur {
+                            let lo = (start.0.min(cur.0), start.1.min(cur.1));
+                            let hi = (start.0.max(cur.0), start.1.max(cur.1));
+                            let found = self.schematic.components_in_rect(lo, hi);
+                            let found_wires = self.schematic.wires_in_rect(lo, hi);
+                            let shift = ctx.input(|i| i.modifiers.shift);
+                            if shift {
+                                self.selection.extend(found);
+                                self.wire_selection.extend(found_wires);
+                            } else {
+                                self.selection = found.into_iter().collect();
+                                self.wire_selection = found_wires.into_iter().collect();
+                            }
+                        }
+                    }
+                    Some(Drag::Move {
+                        originals, before, ..
+                    }) => {
+                        let moved = originals.iter().any(|(id, original)| {
+                            self.schematic
+                                .component(*id)
+                                .is_some_and(|c| c.pos != *original)
+                        });
+                        if moved {
+                            self.record_undo(before);
+                        }
+                    }
+                    None => {}
                 }
             }
         }
@@ -330,6 +449,7 @@ impl Editor {
             let world = self.screen_to_world(rect, pos);
             match self.tool {
                 Tool::Place(kind) => {
+                    self.push_undo();
                     let id = self.schematic.add_component(kind, snap(world));
                     self.schematic.component_mut(id).unwrap().rotation = self.place_rotation;
                 }
@@ -583,24 +703,50 @@ impl Editor {
 
         if apply || cancel || !open {
             if apply && let Some(dlg) = self.dialog.take() {
-                if let Some(c) = self.schematic.component_mut(dlg.id) {
-                    let designator = dlg.designator.trim();
-                    if !designator.is_empty() {
-                        c.designator = designator.to_string();
-                    }
-                    c.value = dlg.value.trim().to_string();
-                    if let Some(src) = dlg.source {
-                        c.ac_amplitude = src.ac.trim().to_string();
-                        c.waveform = match src.kind {
-                            SourceKind::Dc => None,
-                            SourceKind::Sin => Some(Waveform::Sin(src.sin)),
-                            SourceKind::Pulse => Some(Waveform::Pulse(src.pulse)),
-                        };
-                    }
-                }
+                self.apply_edit_dialog(dlg);
             } else {
                 self.dialog = None;
             }
+        }
+    }
+
+    /// Commit dialog edits as one undoable change (no-op when nothing
+    /// changed).
+    fn apply_edit_dialog(&mut self, dlg: EditDialog) {
+        let Some(current) = self.schematic.component(dlg.id) else {
+            return;
+        };
+        let designator = dlg.designator.trim();
+        let designator = if designator.is_empty() {
+            current.designator.clone()
+        } else {
+            designator.to_string()
+        };
+        let value = dlg.value.trim().to_string();
+        let (waveform, ac_amplitude) = match &dlg.source {
+            Some(src) => (
+                match src.kind {
+                    SourceKind::Dc => None,
+                    SourceKind::Sin => Some(Waveform::Sin(src.sin.clone())),
+                    SourceKind::Pulse => Some(Waveform::Pulse(src.pulse.clone())),
+                },
+                src.ac.trim().to_string(),
+            ),
+            None => (current.waveform.clone(), current.ac_amplitude.clone()),
+        };
+        if current.designator == designator
+            && current.value == value
+            && current.waveform == waveform
+            && current.ac_amplitude == ac_amplitude
+        {
+            return;
+        }
+        self.push_undo();
+        if let Some(c) = self.schematic.component_mut(dlg.id) {
+            c.designator = designator;
+            c.value = value;
+            c.waveform = waveform;
+            c.ac_amplitude = ac_amplitude;
         }
     }
 
@@ -610,12 +756,17 @@ impl Editor {
         if a == b {
             return;
         }
-        if a.0 == b.0 || a.1 == b.1 {
-            self.schematic.add_wire(a, b);
+        let before = self.schematic.clone();
+        let added = if a.0 == b.0 || a.1 == b.1 {
+            self.schematic.add_wire(a, b).is_some()
         } else {
             let corner = (b.0, a.1);
-            self.schematic.add_wire(a, corner);
-            self.schematic.add_wire(corner, b);
+            let first = self.schematic.add_wire(a, corner).is_some();
+            let second = self.schematic.add_wire(corner, b).is_some();
+            first || second
+        };
+        if added {
+            self.record_undo(before);
         }
     }
 
@@ -835,5 +986,102 @@ mod tests {
         let mut e = Editor::default();
         e.commit_route((2, 2), (2, 2));
         assert!(e.schematic.wires().is_empty());
+    }
+}
+
+#[cfg(test)]
+mod undo_tests {
+    use super::*;
+
+    #[test]
+    fn undo_and_redo_round_trip() {
+        let mut e = Editor::default();
+        assert!(!e.can_undo() && !e.can_redo());
+        e.push_undo();
+        let id = e.schematic.add_component(ComponentKind::Resistor, (0, 0));
+        assert!(e.can_undo() && !e.can_redo());
+
+        e.undo();
+        assert!(e.schematic.components().is_empty());
+        assert!(e.can_redo());
+
+        e.redo();
+        assert_eq!(e.schematic.components().len(), 1);
+        assert!(e.schematic.component(id).is_some());
+    }
+
+    #[test]
+    fn new_mutation_clears_redo_history() {
+        let mut e = Editor::default();
+        e.push_undo();
+        e.schematic.add_component(ComponentKind::Resistor, (0, 0));
+        e.undo();
+        assert!(e.can_redo());
+
+        e.push_undo();
+        e.schematic.add_component(ComponentKind::Capacitor, (10, 0));
+        assert!(!e.can_redo());
+    }
+
+    #[test]
+    fn wire_route_is_undoable() {
+        let mut e = Editor::default();
+        e.commit_route((0, 0), (4, 3));
+        assert_eq!(e.schematic.wires().len(), 2);
+        e.undo();
+        assert!(e.schematic.wires().is_empty());
+        e.redo();
+        assert_eq!(e.schematic.wires().len(), 2);
+    }
+
+    #[test]
+    fn dialog_edit_is_undoable_and_noops_do_not_push() {
+        let mut e = Editor::default();
+        let id = e.schematic.add_component(ComponentKind::Resistor, (0, 0));
+        let dialog = |designator: &str, value: &str| EditDialog {
+            id,
+            designator: designator.to_string(),
+            value: value.to_string(),
+            show_value: true,
+            source: None,
+            first_frame: false,
+        };
+
+        // Unchanged fields record nothing.
+        e.apply_edit_dialog(dialog("R1", "1k"));
+        assert!(!e.can_undo());
+
+        e.apply_edit_dialog(dialog("RLOAD", "2k"));
+        assert_eq!(e.schematic.component(id).unwrap().designator, "RLOAD");
+        assert_eq!(e.schematic.component(id).unwrap().value, "2k");
+        e.undo();
+        assert_eq!(e.schematic.component(id).unwrap().designator, "R1");
+        assert_eq!(e.schematic.component(id).unwrap().value, "1k");
+        e.redo();
+        assert_eq!(e.schematic.component(id).unwrap().value, "2k");
+    }
+
+    #[test]
+    fn replace_schematic_clears_history() {
+        let mut e = Editor::default();
+        e.push_undo();
+        e.schematic.add_component(ComponentKind::Resistor, (0, 0));
+        e.replace_schematic(Schematic::new());
+        assert!(!e.can_undo() && !e.can_redo());
+    }
+
+    #[test]
+    fn undo_history_is_capped() {
+        let mut e = Editor::default();
+        for i in 0..(UNDO_LIMIT + 5) {
+            e.push_undo();
+            e.schematic
+                .add_component(ComponentKind::Resistor, (i as i32, 0));
+        }
+        assert_eq!(e.undo.len(), UNDO_LIMIT);
+        while e.can_undo() {
+            e.undo();
+        }
+        assert_eq!(e.schematic.components().len(), 5);
     }
 }

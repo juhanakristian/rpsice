@@ -1,0 +1,91 @@
+# rspice
+
+A small circuit design and simulation GUI for desktop, written in Rust with
+[egui](https://github.com/emilk/egui). You draw a schematic, configure SPICE
+analyses, and the app runs them with an external [ngspice](https://ngspice.sourceforge.io/)
+binary — results are plotted in-app. No FFI, no embedded simulator.
+
+## Requirements
+
+- Rust 1.85+ (the crate uses edition 2024)
+- ngspice installed and on `PATH` (or configured in **File → Settings…**)
+
+### Installing ngspice
+
+| Platform | Command |
+|---|---|
+| macOS (Homebrew) | `brew install ngspice` |
+| Debian / Ubuntu | `sudo apt install ngspice` |
+| Fedora | `sudo dnf install ngspice` |
+
+The app looks for `ngspice` on `PATH`. If yours lives elsewhere, open
+**File → Settings…**, set the executable path, and save. The config file
+lives at `<platform config dir>/rspice/settings.json`.
+
+## Build and run
+
+```sh
+cargo run --release
+```
+
+## Quick tour
+
+1. **Draw** — pick `R`, `C`, `L`, `V`, `I` or `GND` in the toolbar and click
+   the canvas to place parts. `R` rotates before placement; click a placed
+   part and press `R` to rotate it.
+2. **Wire** — press `W` (or the Wire button) and click grid points to route
+   Manhattan wires. `Esc` ends a chain, `Esc` again leaves wire mode. Wires
+   meeting at a T get a junction dot; crossing wires are *not* connected.
+   Unconnected pins are ringed in red.
+3. **Edit** — press `V` for the Select tool. Drag to move, drag empty space
+   for a marquee, `Del` to delete, double-click for the component dialog.
+   Sources get DC / SIN / PULSE parameters and an AC amplitude.
+4. **Simulate** — open **Simulate → Configure analyses…** and enable any of
+   OP, TRAN, AC and DC sweep. **Run** executes one ngspice process per enabled
+   analysis, in parallel, with live console output and Cancel.
+5. **Inspect** — each analysis gets its own results tab. Tick node variables
+   to plot them; AC tabs have a log-frequency axis and a magnitude/phase
+   toggle; OP renders a node-voltage and branch-current table.
+6. **Persist** — projects save as versioned JSON (**File → Save**). Recent
+   edits undo with `Ctrl/Cmd+Z`, redo with `Ctrl/Cmd+Shift+Z`.
+7. **Navigate** — middle- or right-drag pans, the wheel zooms around the
+   cursor, and **Reset view** restores the default view.
+
+**File → Examples** loads a voltage divider, an RC low-pass filter, or an RLC
+resonator, each ready to run (AC is preset for the RC and RLC examples).
+
+## Acceptance walkthrough
+
+1. **File → Examples → RC low-pass filter**.
+2. **Simulate → Configure analyses…**: enable AC (decade, 10 points, 1 Hz to
+   1 MHz) alongside the default TRAN, then **Run**.
+3. In the **TRAN** tab, tick `v(net1)` — the node charges to ~1 V.
+   In the **AC** tab, tick `v(net1)` and switch between **Magnitude** and
+   **Phase** — the magnitude rolls off at the ~159 Hz corner and phase
+   approaches −90°.
+4. **File → Save**, quit, reopen with **File → Open…**, and **Run** again.
+
+## Tests
+
+```sh
+cargo test
+```
+
+Unit tests cover the schematic model, connectivity, netlist generation,
+analysis lines and rawfile parsing. Integration tests exercise the full
+draw → netlist → ngspice → results path and the bundled examples; they skip
+themselves when ngspice is not installed.
+
+## Layout
+
+```
+src/
+  schematic/   components, wires, union-find connectivity
+  netlist/     schematic → SPICE deck, validation, value parsing
+  analysis.rs  OP/DC/AC/TRAN configuration and analysis lines
+  sim/         ngspice process runner and ASCII rawfile parser
+  project/     versioned JSON projects and app settings
+  editor.rs    canvas, tools, symbol drawing, undo
+  app.rs       panels, menus, dialogs, results tabs
+examples/      bundled example projects
+```

@@ -1,0 +1,55 @@
+{
+  "format_version": 1,
+  "schematic": {
+    "components": [
+      {
+        "id": 0,
+        "kind": "VoltageSource",
+        "designator": "V1",
+        "value": "1",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [30, 10],
+        "rotation": "R0"
+      },
+      {
+        "id": 1,
+        "kind": "Resistor",
+        "designator": "R1",
+        "value": "1k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [40, 7],
+        "rotation": "R0"
+      },
+      {
+        "id": 2,
+        "kind": "Capacitor",
+        "designator": "C1",
+        "value": "1u",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [43, 13],
+        "rotation": "R90"
+      },
+      {
+        "id": 3,
+        "kind": "Ground",
+        "designator": "GND1",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [30, 13],
+        "rotation": "R0"
+      }
+    ],
+    "wires": [
+      { "id": 4, "start": [30, 7], "end": [37, 7] },
+      { "id": 5, "start": [43, 7], "end": [43, 10] },
+      { "id": 6, "start": [43, 16], "end": [43, 18] },
+      { "id": 7, "start": [43, 18], "end": [30, 18] },
+      { "id": 8, "start": [30, 18], "end": [30, 13] }
+    ],
+    "next_id": 9
+  }
+}

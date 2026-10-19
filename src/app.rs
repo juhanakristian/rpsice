@@ -9,6 +9,32 @@ use crate::editor::Editor;
 
 const ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(235, 90, 90);
 
+/// Bundled example projects, embedded so they work from any install.
+struct Example {
+    name: &'static str,
+    json: &'static str,
+    /// Whether the example preset enables an AC sweep.
+    ac: bool,
+}
+
+const EXAMPLES: &[Example] = &[
+    Example {
+        name: "Voltage divider",
+        json: include_str!("../examples/voltage_divider.json"),
+        ac: false,
+    },
+    Example {
+        name: "RC low-pass filter",
+        json: include_str!("../examples/rc_lowpass.json"),
+        ac: true,
+    },
+    Example {
+        name: "RLC resonator",
+        json: include_str!("../examples/rlc_resonator.json"),
+        ac: true,
+    },
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AcView {
     Magnitude,
@@ -31,6 +57,7 @@ pub struct RspiceApp {
     active_run: Option<usize>,
     notes: Vec<String>,
     about_open: bool,
+    shortcuts_open: bool,
     settings: Settings,
     settings_open: bool,
     analyses: Analyses,
@@ -46,6 +73,7 @@ impl Default for RspiceApp {
             active_run: None,
             notes: Vec::new(),
             about_open: false,
+            shortcuts_open: false,
             settings: Settings::load(),
             settings_open: false,
             analyses: Analyses::default(),
@@ -124,6 +152,23 @@ impl RspiceApp {
             });
         }
         self.note(format!("started {} analysis run(s)", self.runs.len()));
+    }
+
+    /// Load a bundled example and preset sensible analyses for it.
+    fn load_example(&mut self, example: &Example) {
+        match rspice::project::from_json(example.json) {
+            Ok(schematic) => {
+                self.cancel_runs();
+                self.editor.replace_schematic(schematic);
+                self.runs.clear();
+                self.active_run = None;
+                self.project_path = None;
+                self.analyses = Analyses::default();
+                self.analyses.ac.enabled = example.ac;
+                self.note(format!("loaded example: {}", example.name));
+            }
+            Err(e) => self.note(format!("example '{}' failed to load: {e}", example.name)),
+        }
     }
 
     fn cancel_runs(&mut self) {
@@ -346,6 +391,14 @@ impl eframe::App for RspiceApp {
                         self.save_project(true);
                         ui.close();
                     }
+                    ui.menu_button("Examples", |ui| {
+                        for example in EXAMPLES {
+                            if ui.button(example.name).clicked() {
+                                self.load_example(example);
+                                ui.close();
+                            }
+                        }
+                    });
                     ui.separator();
                     if ui.button("Settings…").clicked() {
                         self.settings_open = true;
@@ -354,6 +407,28 @@ impl eframe::App for RspiceApp {
                     ui.separator();
                     if ui.button("Quit").clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
+                });
+                ui.menu_button("Edit", |ui| {
+                    if ui
+                        .add_enabled(
+                            self.editor.can_undo(),
+                            egui::Button::new("Undo").shortcut_text("Ctrl+Z"),
+                        )
+                        .clicked()
+                    {
+                        self.editor.undo();
+                        ui.close();
+                    }
+                    if ui
+                        .add_enabled(
+                            self.editor.can_redo(),
+                            egui::Button::new("Redo").shortcut_text("Ctrl+Shift+Z"),
+                        )
+                        .clicked()
+                    {
+                        self.editor.redo();
+                        ui.close();
                     }
                 });
                 ui.menu_button("Simulate", |ui| {
@@ -367,6 +442,10 @@ impl eframe::App for RspiceApp {
                     }
                 });
                 ui.menu_button("Help", |ui| {
+                    if ui.button("Keyboard shortcuts").clicked() {
+                        self.shortcuts_open = true;
+                        ui.close();
+                    }
                     if ui.button("About").clicked() {
                         self.about_open = true;
                         ui.close();
@@ -475,6 +554,33 @@ impl eframe::App for RspiceApp {
                     ui.label(concat!("rspice v", env!("CARGO_PKG_VERSION")));
                     ui.label("Circuit design and simulation GUI.");
                     ui.label("Simulation backend: ngspice (external process).");
+                });
+        }
+
+        // --- Keyboard shortcuts window ---
+        if self.shortcuts_open {
+            egui::Window::new("Keyboard shortcuts")
+                .open(&mut self.shortcuts_open)
+                .resizable(false)
+                .show(&ctx, |ui| {
+                    egui::Grid::new("shortcuts").striped(true).show(ui, |ui| {
+                        for (key, action) in [
+                            ("Esc", "Cancel tool action / clear selection"),
+                            ("R", "Rotate placement or selection"),
+                            ("Del / Backspace", "Delete selected components and wires"),
+                            ("W", "Wire tool"),
+                            ("V", "Select tool"),
+                            ("Ctrl/Cmd+Z", "Undo"),
+                            ("Ctrl/Cmd+Shift+Z", "Redo"),
+                            ("Double-click", "Edit a component"),
+                            ("Middle/right drag", "Pan"),
+                            ("Mouse wheel", "Zoom around the cursor"),
+                        ] {
+                            ui.strong(key);
+                            ui.label(action);
+                            ui.end_row();
+                        }
+                    });
                 });
         }
 
