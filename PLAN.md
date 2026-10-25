@@ -1,113 +1,119 @@
-# rspice v0.1 — Plan
+# rspice — Plan
+
+Current release line: **v0.2 — Labels & measurement**. v0.1 (linear circuits:
+draw → simulate → plot) shipped and is tagged `v0.1.0`.
 
 Circuit design and simulation GUI written in Rust with egui. Simulation is
 performed by an external ngspice binary.
 
-## Vision / definition of done
+## Vision / definition of done (v0.2)
 
-A desktop app where a user can draw a small analog circuit on a schematic
-canvas, configure OP/DC/AC/TRAN analyses, run them via ngspice, and inspect
-the resulting waveforms — then save and reload the project.
+v0.1 made the loop work. v0.2 makes the results **nameable and measurable**:
+users can name nets, measure waveforms with cursors, read operating points on
+the canvas, edit wires in place, export the generated deck, and get warned
+before losing unsaved work.
 
-**Acceptance test for v0.1:** draw an RC low-pass filter (V, R, C, GND), run
-AC and TRAN, plot V(out), save the project, close the app, reopen it, re-run.
-All on a stock machine with ngspice installed via brew/apt.
+**Acceptance test for v0.2:** load the RC low-pass example (nets labelled
+`in`/`out`), run TRAN + AC, see `v(out)` plotted, measure the corner with
+cursors, toggle OP annotations after an OP run, drag a wire endpoint, export
+the netlist to `.cir`, then trigger the unsaved-changes prompt, save, reopen,
+and re-run with labels and analyses restored.
 
 ## Key architectural decisions
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| ngspice coupling | Subprocess, batch mode (`ngspice -b`), ASCII rawfile output | No FFI/unsafe, works with stock installs, testable without a GUI |
-| Output format | ASCII rawfile, forced via `set filetype=ascii` in a `.control` block | Human-readable, easy golden-file tests |
-| Runs | One ngspice invocation per enabled analysis | 1:1 mapping run → rawfile → plot tab; simpler parser; runs can go in parallel |
-| GUI | `eframe` (desktop), `egui_plot` for waveforms | Standard egui stack, no web target in 0.1 |
-| Persistence | Schematic as JSON (serde); ngspice path in config file | Netlist is *generated*, not stored |
-| Undo/redo | Snapshot-based (clone schematic per mutation) | Schematics are tiny; far simpler than a command pattern |
+| ngspice coupling | Subprocess, batch mode (`ngspice -b`), ASCII rawfile | No FFI/unsafe, works with stock installs, testable without a GUI |
+| Output format | ASCII rawfile via `set filetype=ascii` in `.control` | Human-readable, golden-file tests |
+| Runs | One ngspice process per enabled analysis | 1:1 run → rawfile → tab; parallel |
+| GUI | `eframe` / `egui_plot` | Standard egui stack, desktop only |
+| Persistence | Versioned JSON; netlist is generated, never stored | Human-editable projects |
+| Net labels | First-class entities anchored to grid points; same name merges nets, case-insensitive | SPICE-like global node names; avoids long return wires |
+| Auto net names | `net0…`, `0` for ground; labels win; auto names skip reserved/label names | Stable, collision-free netlists |
+| Project format | **Version 2** (labels + analyses); v1 files load with no labels, v2 written | Labels are additive; migration stays one serde default |
+| Dirty tracking | Compare schematic + analyses against the last saved/loaded snapshot | Undoing back to the saved state is clean; no false dirty |
+| Undo/redo | Snapshot-based | Schematics are tiny |
+| Measurement | Plot cursors + OP values annotated on the canvas | Answers “what is this value?” at the point of interest |
 
 ## Scope
 
-**In:** components R, C, L, V (DC/SIN/PULSE), I (DC), GND, net labels;
-Manhattan wire routing with junction dots; move/rotate/delete/marquee-select;
-undo/redo; analysis dialogs (OP, TRAN, AC decade/octave/lin, DC sweep); live
-ngspice console output with cancel; signal picker + multi-trace plots; OP
-results as a node-voltage table; save/load project; bundled examples (voltage
-divider, RC filter, RLC); ngspice auto-detection + path override in settings.
+**In for v0.2:** net labels (place/edit/move/delete, merging, validation);
+wire endpoint dragging and whole-segment translation; netlist export to
+`.cir`; plot A/B cursors with a value/Δ table (AC on the log-frequency axis);
+OP node-voltage and source-current annotations on the schematic; analyses
+persisted in project files; unsaved-changes guard on New/Open/example/Quit;
+examples relabelled (`in`/`out`).
 
-**Stretch:** diode with auto-emitted default `.model`; plot cursors with
-value readout.
-
-**Explicit non-goals for 0.1:** subcircuits/hierarchy, BJT/MOSFET and
-`.model`/`.lib` management, `.step` param sweeps, digital/mixed-signal, OP
-values annotated on the schematic, libngspice embedding,
-installers/packaging, web build.
+**Explicit non-goals for v0.2:** semiconductor devices, `.model`/`.lib`
+management, subcircuits/hierarchy, `.step` sweeps, digital/mixed-signal,
+vertex insertion or full wire reshaping, libngspice embedding, prebuilt
+binaries or installers, CI, web build.
 
 ## Module layout
 
-The crate splits into a GUI-free library (`src/lib.rs`, unit/integration
-testable without a display) and the GUI binary on top of it.
+GUI-free library (`src/lib.rs`) plus the egui binary.
 
 ```
 Library (rspice::):
-  schematic/     model: Component, Rotation, Schematic (grid coords, bounds)
-  sim/           ngspice runner (spawn, stream stdout/stderr, cancel)
-  sim/rawfile.rs ASCII rawfile parser → RawFile { variables, data }
-  netlist/       schematic → SPICE netlist text        (ticket 05)
-  analysis.rs    analysis settings and .op/.dc/.ac/.tran lines (ticket 08)
-  project/       JSON save/load, app config             (ticket 07)
+  schematic/     components, wires, labels, connectivity, validation model
+  netlist/       schematic → SPICE deck, validation, value parsing
+  analysis.rs    analysis settings and .op/.dc/.ac/.tran lines
+  sim/           ngspice runner and ASCII rawfile parser
+  project/       versioned JSON projects (v2) and app settings
 
 Binary (src/main.rs):
-  main.rs        eframe bootstrap
-  app.rs         AppState, panel layout, menu bar
-  editor.rs      canvas: grid, pan/zoom, tools (select/place), symbol drawing
-  plot/          waveform panel, trace selection          (lives in app.rs for now)
+  app.rs         panels, menus, dialogs, results tabs, dirty guard, export
+  editor.rs      canvas, tools, symbol drawing, undo, wire drag, labels UI
 ```
-
-Dependencies: `eframe`, `egui_plot`, `serde`, `serde_json`, `rfd` (file
-dialogs), `anyhow` + `thiserror`, `tracing`, `tempfile`.
 
 ## Milestones
 
-Each milestone leaves the app in a runnable state.
-
-1. **M0 — Skeleton & tooling (S):** deps, empty eframe window with panel
-   layout, fmt/clippy/test wiring.
-2. **M1 — Simulation spine (S):** thin end-to-end slice first — hardcoded RC
-   netlist → ngspice subprocess → parse rawfile → plot. Includes ngspice
-   detection and a friendly error if missing. De-risks the entire pipeline
-   before any editor work.
-3. **M2 — Editor core (L, biggest chunk):** grid, pan/zoom,
-   place/move/rotate/delete components, wire drawing, junctions, selection,
-   snapshot undo/redo.
-4. **M3 — Netlist & persistence (M):** connectivity resolution, auto net
-   naming (`net0…`, `0` for ground, labels rename), value-edit dialogs,
-   pre-run validation (≥1 ground, values present, DC-sweep source exists),
-   netlist preview panel, JSON save/load.
-5. **M4 — Analyses & results (M):** four analysis dialogs, per-analysis runs
-   with live console + cancel, signal picker, multi-trace plots, OP table.
-6. **M5 — Polish & release (S–M):** error surfacing (ngspice errors →
-   console with offending netlist line), keyboard shortcuts, examples menu,
-   setup docs (`brew install ngspice`), version bump and tag.
+1. **M1 — Label spine (M):** label entities, connectivity merging, naming
+   rules, validation, netlist integration. No UI beyond rendering yet.
+2. **M2 — Editing & persistence (M):** label tool/editing, wire dragging,
+   project format 2 (labels + analyses), dirty baseline and prompts.
+3. **M3 — Measurement (M):** netlist export, plot cursors with readout,
+   OP annotations on the canvas.
+4. **M4 — Release (S):** relabelled examples, README/CHANGELOG, version bump,
+   acceptance run, tag.
 
 ## Testing strategy
 
-- **Unit (golden):** schematic → expected `.cir` text; rawfile parser against
-  ngspice ASCII outputs for all four analyses, including AC complex values
-  (real/imag pairs).
-- **Integration:** run real ngspice on a voltage divider and an RC transient;
-  skipped gracefully when ngspice isn't installed.
-- **Manual:** GUI interaction checklist per release.
+- **Unit:** label naming/merge/conflict/ground/detached rules; netlist golden
+  files with labels; project v1→v2 load and v2 round trip; dirty detection;
+  cursor sampling/delta; OP value formatting and net mapping; wire drag.
+- **Integration (real ngspice, skipped when absent):** labelled RC example
+  produces `v(out)` in TRAN and AC rawfiles; examples still simulate; export
+  deck is byte-identical to the preview.
+- **Manual:** v0.2 acceptance walkthrough in the README.
 
 ## Risks & mitigations
 
-- **ngspice missing/mislocated** → auto-detect on PATH, settings override,
-  clear setup instructions, tests skip.
-- **Rawfile edge cases** → golden tests per analysis type; ASCII format only.
-- **Editor scope creep** → hard non-goals above; Manhattan routing only;
-  semiconductors deferred.
-- **Cross-platform process handling** → `std::process::Command` without a
-  shell; document per-OS install paths.
+- **Surprising label merges** → case-insensitive matching, reserved names, and
+  a console warning listing disjoint groups that were joined.
+- **Detached labels after wire edits** → labels stay at their point, validation
+  warns, and they reattach when a wire/pin returns.
+- **Stale OP annotations** → cleared on any schematic or analysis change and
+  on runs that do not include OP.
+- **Dirty-guard blocking quit** → modal with Save/Discard/Cancel; the close
+  request is deferred, never dropped.
+- **Format v2 drift** → v1 import covered by tests; future breaking changes may
+  reject old versions instead of migrating.
 
 ## Tickets
 
-Broken down into tracer-bullet tickets under `.scratch/v0-1/issues/`
-(local-file tracker). Each ticket declares its blocking edges.
+Broken down into tracer-bullet tickets under `.scratch/v0-2/issues/`
+(local-file tracker). Edges:
+
+```
+01 labels model/connectivity
+02 label tool/canvas            ← 01
+03 netlist auto-names/examples  ← 01
+04 wire drag                    ← —
+05 project v2 + dirty baseline  ← 01
+06 dirty guard prompts          ← 05
+07 export netlist               ← —
+08 plot cursors                 ← —
+09 OP annotations               ← —
+10 docs/release                 ← 02,03,04,05,06,07,08,09
+```

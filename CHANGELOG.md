@@ -2,10 +2,31 @@
 
 All notable changes to rspice are documented in this file.
 
+## [0.2.0] - 2026-10-25
+
+### Added
+
+- Net labels: place/rename/move/delete named nets, case-insensitive merging,
+  and validation against conflicts, ground labels and reserved names.
+- Wire endpoint dragging and whole-segment translation.
+- Plot cursors with A/B handles and a per-signal A/B/Δ readout table.
+- Operating-point annotations: node voltages and source currents drawn on the
+  schematic from the latest OP run.
+- File → Export netlist… writes the circuit plus enabled analyses as `.cir`.
+- Unsaved-changes prompt (Save/Discard/Cancel) on New, Open, example load and
+  window close.
+- Analyses are now saved in project files.
+- Examples use named nets (`in`/`out`, `drive`/`out`).
+
+### Changed
+
+- Project format is now version 2; version 1 files still load with default
+  analyses and no labels.
+
 ## [0.1.0] - 2026-10-19
 
-First release: draw a linear circuit, simulate it with ngspice, inspect the
-results.
+Labels and measurement: name nets, measure waveforms, read operating points
+on the canvas, edit wires, export netlists, and protect unsaved work.
 
 ### Added
 

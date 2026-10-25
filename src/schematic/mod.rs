@@ -10,10 +10,11 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 
+pub mod labels;
 pub mod nets;
 mod wire;
 
-pub use wire::{Orientation, Wire};
+pub use wire::{Orientation, Wire, WireEnd};
 
 /// Position in grid units.
 pub type GridPos = (i32, i32);
@@ -279,10 +280,20 @@ impl Component {
     }
 }
 
+/// A named tag anchored to a grid point; it names the net at that point.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetLabel {
+    pub id: u64,
+    pub name: String,
+    pub pos: GridPos,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Schematic {
     components: Vec<Component>,
     wires: Vec<Wire>,
+    #[serde(default)]
+    labels: Vec<NetLabel>,
     next_id: u64,
 }
 
@@ -340,8 +351,101 @@ impl Schematic {
         self.wires.iter().find(|w| w.id == id)
     }
 
+    pub fn wire_mut(&mut self, id: u64) -> Option<&mut Wire> {
+        self.wires.iter_mut().find(|w| w.id == id)
+    }
+
+    /// Set a wire's span, rejecting zero-length, diagonal and duplicate
+    /// spans.
+    pub fn set_wire_span(&mut self, id: u64, start: GridPos, end: GridPos) -> bool {
+        if Wire::new(id, start, end).is_none() {
+            return false;
+        }
+        if self
+            .wires
+            .iter()
+            .any(|w| w.id != id && w.same_span(start, end))
+        {
+            return false;
+        }
+        match self.wire_mut(id) {
+            Some(w) => {
+                w.start = start;
+                w.end = end;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Move one endpoint. The other endpoint stays put, so the move must
+    /// keep the wire axis-aligned.
+    pub fn move_wire_endpoint(&mut self, id: u64, end: WireEnd, pos: GridPos) -> bool {
+        let Some(wire) = self.wire(id).copied() else {
+            return false;
+        };
+        let (start, end_pos) = match end {
+            WireEnd::Start => (pos, wire.end),
+            WireEnd::End => (wire.start, pos),
+        };
+        self.set_wire_span(id, start, end_pos)
+    }
+
+    /// Move both endpoints by `delta` (translation).
+    pub fn translate_wire(&mut self, id: u64, delta: GridPos) -> bool {
+        let Some(wire) = self.wire(id).copied() else {
+            return false;
+        };
+        self.set_wire_span(
+            id,
+            (wire.start.0 + delta.0, wire.start.1 + delta.1),
+            (wire.end.0 + delta.0, wire.end.1 + delta.1),
+        )
+    }
+
     pub fn remove_wires(&mut self, ids: &HashSet<u64>) {
         self.wires.retain(|w| !ids.contains(&w.id));
+    }
+
+    pub fn labels(&self) -> &[NetLabel] {
+        &self.labels
+    }
+
+    pub fn label(&self, id: u64) -> Option<&NetLabel> {
+        self.labels.iter().find(|l| l.id == id)
+    }
+
+    pub fn label_mut(&mut self, id: u64) -> Option<&mut NetLabel> {
+        self.labels.iter_mut().find(|l| l.id == id)
+    }
+
+    /// Add a label at a grid point. Name validity is checked by
+    /// [`labels::validate`] rather than here, so loaded projects can be
+    /// inspected before they are fixed.
+    pub fn add_label(&mut self, name: impl Into<String>, pos: GridPos) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        self.labels.push(NetLabel {
+            id,
+            name: name.into(),
+            pos,
+        });
+        id
+    }
+
+    /// Move a label to another grid point; `false` if the id is unknown.
+    pub fn move_label(&mut self, id: u64, pos: GridPos) -> bool {
+        match self.label_mut(id) {
+            Some(label) => {
+                label.pos = pos;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn remove_labels(&mut self, ids: &HashSet<u64>) {
+        self.labels.retain(|l| !ids.contains(&l.id));
     }
 
     /// Nearest wire within `tol` grid units of the point (topmost last).
@@ -468,6 +572,41 @@ mod tests {
         c.rotation = Rotation::R90;
         assert_eq!(c.pin_positions(), vec![(10, 7), (10, 13)]);
         assert_eq!(c.bounds(), ((9, 7), (11, 13)));
+    }
+
+    #[test]
+    fn wire_endpoint_move_keeps_axis_and_rejects_degenerate() {
+        let mut s = Schematic::new();
+        let id = s.add_wire((0, 0), (5, 0)).unwrap();
+        assert!(s.move_wire_endpoint(id, WireEnd::End, (8, 0)));
+        assert_eq!(s.wire(id).unwrap().end, (8, 0));
+        assert!(!s.move_wire_endpoint(id, WireEnd::End, (8, 3)), "diagonal");
+        assert!(
+            !s.move_wire_endpoint(id, WireEnd::Start, (8, 0)),
+            "zero length"
+        );
+        assert_eq!(s.wire(id).unwrap().start, (0, 0));
+
+        let v = s.add_wire((10, 0), (10, 5)).unwrap();
+        assert!(s.move_wire_endpoint(v, WireEnd::Start, (10, -2)));
+        assert_eq!(s.wire(v).unwrap().start, (10, -2));
+
+        assert!(!s.move_wire_endpoint(999, WireEnd::End, (0, 0)));
+    }
+
+    #[test]
+    fn wire_translation_moves_both_ends_and_rejects_duplicates() {
+        let mut s = Schematic::new();
+        let a = s.add_wire((0, 0), (5, 0)).unwrap();
+        let b = s.add_wire((10, 0), (15, 0)).unwrap();
+        assert!(!s.translate_wire(b, (-10, 0)), "would duplicate wire a");
+        assert_eq!(s.wire(b).unwrap().start, (10, 0));
+
+        assert!(s.translate_wire(a, (2, 3)));
+        assert_eq!(
+            (s.wire(a).unwrap().start, s.wire(a).unwrap().end),
+            ((2, 3), (7, 3))
+        );
     }
 
     #[test]

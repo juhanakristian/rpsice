@@ -104,6 +104,8 @@ fn rc_lowpass_schematic() -> Schematic {
         assert!(s.add_wire(a, b).is_some());
     }
     assert!(s.add_wire((0, 8), (0, 3)).is_some());
+    s.add_label("in", (3, -3));
+    s.add_label("out", (13, -1));
     s
 }
 
@@ -172,7 +174,7 @@ fn generated_schematic_netlist_runs_and_charges() {
         .take_result()
         .expect("a result")
         .unwrap_or_else(|e| panic!("run failed: {e}"));
-    let vout = raw.real_series("v(net1)").expect("v(net1) in rawfile");
+    let vout = raw.real_series("v(out)").expect("v(out) in rawfile");
     assert!(vout.len() > 100);
     assert!(vout[0].abs() < 1e-3, "starts discharged, got {}", vout[0]);
     let last = *vout.last().unwrap();
@@ -244,14 +246,14 @@ fn generated_rc_ac_sweep_shows_low_pass_roll_off() {
     assert!(freq.first().unwrap() <= &1.0);
     assert!(freq.last().unwrap() >= &9.0e5);
 
-    let mag = raw.magnitude_series("v(net1)").expect("v(net1) magnitude");
+    let mag = raw.magnitude_series("v(out)").expect("v(out) magnitude");
     assert!((mag[0] - 1.0).abs() < 1e-2, "passband ~1, got {}", mag[0]);
     let last = *mag.last().unwrap();
     assert!(last < 1e-3, "rolls off hard at 1 MHz, got {last}");
     // Magnitude falls monotonically across the sweep.
     assert!(mag[0] > mag[mag.len() / 2] && mag[mag.len() / 2] > last);
 
-    let phase = raw.phase_series("v(net1)").expect("phase");
+    let phase = raw.phase_series("v(out)").expect("phase");
     assert!(phase[0] > -20.0, "little phase shift low in the band");
     assert!(phase.last().unwrap() < &-80.0, "near -90° at 1 MHz");
 }
@@ -269,7 +271,7 @@ fn generated_rc_op_and_dc_sweep_run() {
     };
     let raw = run_analysis(&schematic, &op, AnalysisKind::Op);
     assert_eq!(raw.plotname, "Operating Point");
-    let voltage = raw.real_series("v(net1)").expect("v(net1)");
+    let voltage = raw.real_series("v(out)").expect("v(out)");
     assert!((voltage[0] - 1.0).abs() < 1e-9, "DC output follows source");
 
     let dc = Analyses {
@@ -284,7 +286,7 @@ fn generated_rc_op_and_dc_sweep_run() {
     };
     let raw = run_analysis(&schematic, &dc, AnalysisKind::Dc);
     let sweep = raw.x_values();
-    let voltage = raw.real_series("v(net1)").expect("v(net1)");
+    let voltage = raw.real_series("v(out)").expect("v(out)");
     assert_eq!(sweep.len(), voltage.len());
     for (input, output) in sweep.iter().zip(&voltage) {
         assert!((input - output).abs() < 1e-9, "{input} → {output}");
@@ -315,7 +317,8 @@ fn bundled_examples_parse_and_simulate() {
         ),
     ];
     for (name, json, has_ac) in examples {
-        let schematic = rspice::project::from_json(json).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let project = rspice::project::from_json(json).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let schematic = project.schematic;
         let netlist = generate(&schematic);
         assert!(
             netlist.validation.is_clean(),
@@ -328,6 +331,10 @@ fn bundled_examples_parse_and_simulate() {
             transient.num_points() > 10,
             "{name}: only {} transient points",
             transient.num_points()
+        );
+        assert!(
+            transient.real_series("v(out)").is_some(),
+            "{name}: labelled output net missing from the rawfile"
         );
 
         if has_ac {
@@ -355,9 +362,9 @@ fn v0_1_acceptance_save_reload_rerun() {
     if !ngspice_available() {
         return;
     }
-    let mut schematic =
+    let mut project =
         rspice::project::from_json(include_str!("../examples/rc_lowpass.json")).expect("example");
-    let analyses = Analyses {
+    project.analyses = Analyses {
         ac: AcAnalysis {
             enabled: true,
             ..Default::default()
@@ -365,17 +372,21 @@ fn v0_1_acceptance_save_reload_rerun() {
         ..Default::default()
     };
 
-    let transient = run_analysis(&schematic, &analyses, AnalysisKind::Tran);
-    let ac = run_analysis(&schematic, &analyses, AnalysisKind::Ac);
-    assert!(transient.real_series("v(net1)").is_some());
-    let magnitude = ac.magnitude_series("v(net1)").expect("AC magnitude");
+    let transient = run_analysis(&project.schematic, &project.analyses, AnalysisKind::Tran);
+    let ac = run_analysis(&project.schematic, &project.analyses, AnalysisKind::Ac);
+    assert!(transient.real_series("v(out)").is_some());
+    let magnitude = ac.magnitude_series("v(out)").expect("AC magnitude");
     assert!(*magnitude.last().unwrap() < *magnitude.first().unwrap());
 
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("rc.json");
-    rspice::project::save(&path, &schematic).expect("save");
-    schematic = rspice::project::load(&path).expect("reload");
+    rspice::project::save(&path, &project).expect("save");
+    project = rspice::project::load(&path).expect("reload");
+    assert!(
+        project.analyses.ac.enabled,
+        "analyses survive the round trip"
+    );
 
-    let rerun = run_analysis(&schematic, &analyses, AnalysisKind::Tran);
+    let rerun = run_analysis(&project.schematic, &project.analyses, AnalysisKind::Tran);
     assert_eq!(transient.num_points(), rerun.num_points());
 }

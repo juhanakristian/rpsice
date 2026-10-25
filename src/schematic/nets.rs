@@ -18,6 +18,8 @@ pub struct Net {
     pub wires: Vec<u64>,
     /// (component id, pin index).
     pub pins: Vec<(u64, usize)>,
+    /// Label ids attached to this net.
+    pub labels: Vec<u64>,
 }
 
 #[derive(Debug, Default)]
@@ -28,10 +30,14 @@ pub struct NetMap {
     /// (component id, pin index, position) of pins on no wire and no other
     /// pin.
     pub unconnected_pins: Vec<(u64, usize, GridPos)>,
+    /// Label names that join geometrically separate nets:
+    /// (name as first typed, number of groups joined).
+    pub merged_label_groups: Vec<(String, usize)>,
 }
 
 pub fn compute_nets(s: &Schematic) -> NetMap {
     let wires = s.wires();
+    let labels = s.labels();
     let mut pins: Vec<(u64, usize, GridPos)> = Vec::new();
     for c in s.components() {
         for (i, p) in c.pin_positions().iter().enumerate() {
@@ -40,7 +46,8 @@ pub fn compute_nets(s: &Schematic) -> NetMap {
     }
 
     let pin_item = |pi: usize| wires.len() + pi;
-    let mut uf = UnionFind::new(wires.len() + pins.len());
+    let label_item = |li: usize| wires.len() + pins.len() + li;
+    let mut uf = UnionFind::new(wires.len() + pins.len() + labels.len());
 
     // wire ↔ wire
     for i in 0..wires.len() {
@@ -84,6 +91,57 @@ pub fn compute_nets(s: &Schematic) -> NetMap {
             }
         }
     }
+    // label ↔ wire / label ↔ pin at the label's anchor point
+    let mut attached = vec![false; labels.len()];
+    for (li, label) in labels.iter().enumerate() {
+        for (wi, w) in wires.iter().enumerate() {
+            if w.contains_point(label.pos) {
+                uf.union(label_item(li), wi);
+                attached[li] = true;
+            }
+        }
+        for (pi, &(_, _, pos)) in pins.iter().enumerate() {
+            if pos == label.pos {
+                uf.union(label_item(li), pin_item(pi));
+                attached[li] = true;
+            }
+        }
+    }
+    // Equal label names merge their nets (case-insensitive). Detached
+    // labels are ignored until they touch a wire or pin.
+    let mut merged_label_groups = Vec::new();
+    {
+        let mut by_name: HashMap<String, Vec<usize>> = HashMap::new();
+        for (li, label) in labels.iter().enumerate() {
+            if attached[li] {
+                by_name
+                    .entry(label.name.to_ascii_lowercase())
+                    .or_default()
+                    .push(li);
+            }
+        }
+        for indices in by_name.values() {
+            if indices.len() < 2 {
+                continue;
+            }
+            let mut roots: Vec<usize> = indices.iter().map(|&li| uf.find(label_item(li))).collect();
+            roots.sort_unstable();
+            roots.dedup();
+            if roots.len() > 1 {
+                let first = indices
+                    .iter()
+                    .map(|&li| &labels[li])
+                    .min_by_key(|l| l.id)
+                    .expect("non-empty");
+                merged_label_groups.push((first.name.clone(), roots.len()));
+            }
+            let first = label_item(indices[0]);
+            for &li in &indices[1..] {
+                uf.union(first, label_item(li));
+            }
+        }
+    }
+    merged_label_groups.sort();
 
     // Group items into nets.
     let mut root_to_net: HashMap<usize, usize> = HashMap::new();
@@ -102,6 +160,10 @@ pub fn compute_nets(s: &Schematic) -> NetMap {
     for (pi, &(cid, pidx, _)) in pins.iter().enumerate() {
         let n = net_for(&mut uf, pin_item(pi), &mut nets);
         nets[n].pins.push((cid, pidx));
+    }
+    for (li, label) in labels.iter().enumerate() {
+        let n = net_for(&mut uf, label_item(li), &mut nets);
+        nets[n].labels.push(label.id);
     }
 
     let unconnected_pins = nets
@@ -122,7 +184,80 @@ pub fn compute_nets(s: &Schematic) -> NetMap {
         nets,
         junctions: junction_points(wires),
         unconnected_pins,
+        merged_label_groups,
     }
+}
+
+/// Net names index-aligned with `map.nets`: a label wins (as typed), the
+/// ground net is `0`, and remaining nets get stable `net0`, `net1`, …
+/// skipping names used by labels.
+pub fn net_names(s: &Schematic, map: &NetMap) -> Vec<String> {
+    let used: HashSet<String> = s
+        .labels()
+        .iter()
+        .map(|l| l.name.to_ascii_lowercase())
+        .collect();
+    let mut names = vec![String::new(); map.nets.len()];
+    let mut rest = Vec::new();
+
+    for (i, net) in map.nets.iter().enumerate() {
+        let is_ground = net.pins.iter().any(|&(cid, _)| {
+            s.component(cid)
+                .is_some_and(|c| c.kind == ComponentKind::Ground)
+        });
+        if is_ground {
+            names[i] = "0".to_string();
+        } else if let Some(label) = net
+            .labels
+            .iter()
+            .filter_map(|&id| s.label(id))
+            .min_by_key(|l| l.id)
+        {
+            names[i] = label.name.clone();
+        } else if !net.wires.is_empty() || !net.pins.is_empty() {
+            rest.push((i, net_point(s, net).unwrap_or((0, 0))));
+        }
+    }
+
+    rest.sort_by_key(|&(i, key)| (key, i));
+    let mut next = 0;
+    for (i, _) in rest {
+        loop {
+            let candidate = format!("net{next}");
+            next += 1;
+            if !used.contains(&candidate) {
+                names[i] = candidate;
+                break;
+            }
+        }
+    }
+    names
+}
+
+/// Topmost-leftmost point in the net; used for stable auto names and for
+/// placing operating-point annotations.
+pub fn net_point(s: &Schematic, net: &Net) -> Option<GridPos> {
+    let mut key: Option<GridPos> = None;
+    let mut visit = |p: GridPos| {
+        key = Some(match key {
+            Some(k) if (k.1, k.0) <= (p.1, p.0) => k,
+            _ => p,
+        });
+    };
+    for &(cid, pidx) in &net.pins {
+        if let Some(c) = s.component(cid)
+            && let Some(&p) = c.pin_positions().get(pidx)
+        {
+            visit(p);
+        }
+    }
+    for &wid in &net.wires {
+        if let Some(w) = s.wire(wid) {
+            visit(w.start);
+            visit(w.end);
+        }
+    }
+    key
 }
 
 /// Do two wire segments electrically connect? See module docs for the rules.
@@ -338,6 +473,102 @@ mod tests {
         let map = compute_nets(&s);
         assert_eq!(map.nets.len(), 1);
         assert!(map.junctions.is_empty());
+    }
+
+    #[test]
+    fn label_on_wire_midpoint_attaches() {
+        let mut s = Schematic::new();
+        wire(&mut s, (0, 0), (10, 0));
+        let id = s.add_label("out", (5, 0));
+        let map = compute_nets(&s);
+        assert_eq!(map.nets.len(), 1);
+        assert_eq!(map.nets[0].labels, vec![id]);
+    }
+
+    #[test]
+    fn label_at_pin_attaches() {
+        let mut s = Schematic::new();
+        let r = s.add_component(ComponentKind::Resistor, (0, 0)); // pins (-3,0),(3,0)
+        let id = s.add_label("in", (-3, 0));
+        let map = compute_nets(&s);
+        let net = map
+            .nets
+            .iter()
+            .find(|n| n.labels == vec![id])
+            .expect("label net");
+        assert!(
+            net.pins.iter().any(|&(cid, pidx)| cid == r && pidx == 0),
+            "{:?}",
+            net.pins
+        );
+    }
+
+    #[test]
+    fn equal_labels_merge_case_insensitively() {
+        let mut s = Schematic::new();
+        wire(&mut s, (0, 0), (5, 0));
+        wire(&mut s, (0, 10), (5, 10));
+        s.add_label("OUT", (2, 0));
+        s.add_label("out", (2, 10));
+        let map = compute_nets(&s);
+        assert_eq!(map.nets.len(), 1);
+        assert_eq!(map.merged_label_groups, vec![("OUT".to_string(), 2)]);
+        assert_eq!(net_names(&s, &map), vec!["OUT".to_string()]);
+    }
+
+    #[test]
+    fn detached_labels_are_ignored_and_get_no_auto_name() {
+        let mut s = Schematic::new();
+        wire(&mut s, (0, 0), (5, 0));
+        s.add_label("a", (50, 50));
+        s.add_label("a", (60, 60));
+        let map = compute_nets(&s);
+        assert_eq!(map.nets.len(), 3, "wire net + two detached labels");
+        assert!(map.merged_label_groups.is_empty());
+        let names = net_names(&s, &map);
+        let wire_net = map.nets.iter().position(|n| !n.wires.is_empty()).unwrap();
+        assert_eq!(names[wire_net], "net0");
+        assert_eq!(names.iter().filter(|n| *n == "a").count(), 2);
+        assert!(!names.contains(&"net1".to_string()));
+    }
+
+    #[test]
+    fn auto_names_skip_label_names() {
+        let mut s = Schematic::new();
+        wire(&mut s, (0, 0), (5, 0));
+        wire(&mut s, (0, 10), (5, 10));
+        s.add_label("net0", (2, 0));
+        let map = compute_nets(&s);
+        // First wire's net is labelled `net0`; the second must skip it.
+        assert_eq!(net_names(&s, &map), vec!["net0", "net1"]);
+    }
+
+    #[test]
+    fn ground_name_beats_a_label() {
+        let mut s = Schematic::new();
+        s.add_component(ComponentKind::Ground, (0, 0));
+        wire(&mut s, (0, 0), (5, 0));
+        s.add_label("gnd", (2, 0));
+        let map = compute_nets(&s);
+        assert_eq!(map.nets.len(), 1);
+        assert_eq!(net_names(&s, &map), vec!["0".to_string()]);
+    }
+
+    #[test]
+    fn move_label_reattaches_to_another_wire() {
+        let mut s = Schematic::new();
+        wire(&mut s, (0, 0), (5, 0));
+        wire(&mut s, (0, 10), (5, 10));
+        let id = s.add_label("out", (2, 0));
+        assert!(s.move_label(id, (2, 10)));
+        let map = compute_nets(&s);
+        let net = map
+            .nets
+            .iter()
+            .find(|n| n.labels.contains(&id))
+            .expect("label net");
+        assert_eq!(net.wires.len(), 1);
+        assert_eq!(s.wire(net.wires[0]).unwrap().start.1, 10);
     }
 
     #[test]

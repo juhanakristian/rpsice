@@ -2,17 +2,20 @@
 //!
 //! Tools: `Select` (click / marquee / drag-move / rotate / delete /
 //! double-click to edit), `Place(kind)` (ghost follows the snapped cursor,
-//! click places, Esc or right-click cancels), and `Wire` (click-to-click
-//! Manhattan segments, double-click or Esc ends the chain). Undo/redo
-//! arrives in ticket 09.
+//! click places, Esc or right-click cancels), `Wire` (click-to-click
+//! Manhattan segments, double-click or Esc ends the chain), and `Label`
+//! (names the net under a wire/pin).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use egui::{Color32, Key, Painter, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
-use rspice::schematic::nets::compute_nets;
+use rspice::schematic::labels;
+use rspice::schematic::nets::{Net, NetMap, compute_nets, net_names, net_point};
 use rspice::schematic::{
     Component, ComponentKind, GridPos, PulseParams, Rotation, Schematic, SinParams, Waveform,
+    WireEnd,
 };
+use rspice::sim::RawFile;
 
 /// Screen pixels per grid cell at zoom 1.0.
 const GRID_PX: f32 = 10.0;
@@ -20,12 +23,15 @@ const MIN_ZOOM: f32 = 0.2;
 const MAX_ZOOM: f32 = 12.0;
 /// Maximum snapshot depth for undo.
 const UNDO_LIMIT: usize = 200;
+/// Grid distance from a wire endpoint that starts an endpoint drag.
+const WIRE_ENDPOINT_TOL: f32 = 0.5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tool {
     Select,
     Place(ComponentKind),
     Wire,
+    Label,
 }
 
 enum Drag {
@@ -34,6 +40,26 @@ enum Drag {
     Move {
         start: (f32, f32),
         originals: Vec<(u64, GridPos)>,
+        before: Schematic,
+    },
+    /// Moving one net label; `original` is its pre-drag position.
+    MoveLabel {
+        id: u64,
+        original: GridPos,
+        before: Schematic,
+    },
+    /// Dragging one wire endpoint.
+    ResizeWire {
+        id: u64,
+        end: WireEnd,
+        original: GridPos,
+        before: Schematic,
+    },
+    /// Translating a whole wire segment.
+    TranslateWire {
+        id: u64,
+        start: (f32, f32),
+        originals: (GridPos, GridPos),
         before: Schematic,
     },
     /// Rubber-band selection from `start` (world).
@@ -94,6 +120,31 @@ struct EditDialog {
     first_frame: bool,
 }
 
+struct LabelDialog {
+    /// `None` when creating a label, `Some` when renaming.
+    id: Option<u64>,
+    pos: GridPos,
+    name: String,
+    first_frame: bool,
+    error: Option<String>,
+}
+
+/// Operating-point values drawn over the schematic.
+#[derive(Debug, Clone, Default)]
+pub struct OpAnnotations {
+    pub node_voltage: HashMap<String, f64>,
+    pub source_current: HashMap<String, f64>,
+}
+
+impl OpAnnotations {
+    pub fn from_rawfile(raw: &RawFile) -> Self {
+        Self {
+            node_voltage: raw.node_voltages(),
+            source_current: raw.branch_currents(),
+        }
+    }
+}
+
 pub struct Editor {
     pub schematic: Schematic,
     tool: Tool,
@@ -109,6 +160,9 @@ pub struct Editor {
     /// In-progress wire chain anchor (Wire tool).
     wire_anchor: Option<GridPos>,
     wire_selection: HashSet<u64>,
+    label_selection: HashSet<u64>,
+    label_dialog: Option<LabelDialog>,
+    op_annotations: Option<OpAnnotations>,
     undo: Vec<Schematic>,
     redo: Vec<Schematic>,
 }
@@ -127,6 +181,9 @@ impl Default for Editor {
             hover: None,
             wire_anchor: None,
             wire_selection: HashSet::new(),
+            label_selection: HashSet::new(),
+            label_dialog: None,
+            op_annotations: None,
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -141,6 +198,7 @@ impl Editor {
         egui::Panel::bottom("editor_status_bar").show(ui, |ui| self.status_bar(ui));
         self.canvas(ui);
         self.edit_dialog(ui.ctx());
+        self.label_dialog(ui.ctx());
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {
@@ -149,6 +207,7 @@ impl Editor {
                 Tool::Select => "Select".to_string(),
                 Tool::Place(kind) => format!("Place {}", kind.prefix()),
                 Tool::Wire => "Wire".to_string(),
+                Tool::Label => "Label".to_string(),
             };
             ui.label(format!("Tool: {tool}"));
             ui.separator();
@@ -160,7 +219,16 @@ impl Editor {
                 ui.separator();
                 ui.label("wire in progress — Esc to end");
             }
+            if self.tool == Tool::Label {
+                ui.separator();
+                ui.label("click a wire or pin to name a net");
+            }
         });
+    }
+
+    /// Replace (or clear) the operating-point overlay.
+    pub fn set_op_annotations(&mut self, annotations: Option<OpAnnotations>) {
+        self.op_annotations = annotations;
     }
 
     pub fn can_undo(&self) -> bool {
@@ -208,8 +276,10 @@ impl Editor {
     fn clear_transient_state(&mut self) {
         self.selection.clear();
         self.wire_selection.clear();
+        self.label_selection.clear();
         self.drag = None;
         self.dialog = None;
+        self.label_dialog = None;
         self.wire_anchor = None;
     }
 
@@ -244,13 +314,20 @@ impl Editor {
             {
                 self.tool = Tool::Wire;
             }
+            if ui
+                .selectable_label(self.tool == Tool::Label, "Label")
+                .clicked()
+            {
+                self.tool = Tool::Label;
+            }
             ui.separator();
             let hint = match self.tool {
                 Tool::Select => {
-                    "drag: move · marquee on empty · R rotate · Del delete · dbl-click edit"
+                    "drag: move/resize wires · marquee on empty · R rotate · Del delete · dbl-click edit"
                 }
                 Tool::Place(_) => "click: place · R rotate · Esc/right-click: cancel",
                 Tool::Wire => "click: vertex · double-click: end · Esc: cancel",
+                Tool::Label => "click a wire/pin to name it · dbl-click a label to rename",
             };
             ui.label(hint);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -322,9 +399,11 @@ impl Editor {
                             self.tool = Tool::Select;
                         }
                     }
+                    Tool::Label => self.tool = Tool::Select,
                     Tool::Select => {
                         self.selection.clear();
                         self.wire_selection.clear();
+                        self.label_selection.clear();
                     }
                 }
             }
@@ -334,6 +413,9 @@ impl Editor {
             }
             if ctx.input(|i| i.key_pressed(Key::W)) {
                 self.tool = Tool::Wire;
+            }
+            if ctx.input(|i| i.key_pressed(Key::L)) {
+                self.tool = Tool::Label;
             }
             if ctx.input(|i| i.key_pressed(Key::R)) {
                 match self.tool {
@@ -348,17 +430,21 @@ impl Editor {
                             }
                         }
                     }
-                    Tool::Wire => {}
+                    Tool::Wire | Tool::Label => {}
                 }
             }
             if ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
-                && (!self.selection.is_empty() || !self.wire_selection.is_empty())
+                && (!self.selection.is_empty()
+                    || !self.wire_selection.is_empty()
+                    || !self.label_selection.is_empty())
             {
                 self.push_undo();
                 self.schematic.remove_components(&self.selection);
                 self.schematic.remove_wires(&self.wire_selection);
+                self.schematic.remove_labels(&self.label_selection);
                 self.selection.clear();
                 self.wire_selection.clear();
+                self.label_selection.clear();
             }
         }
 
@@ -368,23 +454,62 @@ impl Editor {
                 && let Some(start_screen) = response.interact_pointer_pos()
             {
                 let start = self.screen_to_world(rect, start_screen);
-                self.drag = match self.schematic.component_at(start) {
-                    Some(hit) => {
-                        if !self.selection.contains(&hit) {
-                            self.selection = HashSet::from([hit]);
-                        }
-                        let originals = self
-                            .selection
-                            .iter()
-                            .filter_map(|&id| self.schematic.component(id).map(|c| (id, c.pos)))
-                            .collect();
-                        Some(Drag::Move {
-                            start,
-                            originals,
-                            before: self.schematic.clone(),
-                        })
+                self.drag = if let Some(hit) = self.schematic.component_at(start) {
+                    if !self.selection.contains(&hit) {
+                        self.selection = HashSet::from([hit]);
                     }
-                    None => Some(Drag::Marquee { start }),
+                    let originals = self
+                        .selection
+                        .iter()
+                        .filter_map(|&id| self.schematic.component(id).map(|c| (id, c.pos)))
+                        .collect();
+                    Some(Drag::Move {
+                        start,
+                        originals,
+                        before: self.schematic.clone(),
+                    })
+                } else if let Some(id) = self.label_at(start, 0.8) {
+                    if !self.label_selection.contains(&id) {
+                        self.label_selection = HashSet::from([id]);
+                        self.selection.clear();
+                        self.wire_selection.clear();
+                    }
+                    let original = self.schematic.label(id).map(|l| l.pos).unwrap_or((0, 0));
+                    Some(Drag::MoveLabel {
+                        id,
+                        original,
+                        before: self.schematic.clone(),
+                    })
+                } else if let Some(id) = self.schematic.wire_at(start, 0.4) {
+                    if !self.wire_selection.contains(&id) {
+                        self.wire_selection = HashSet::from([id]);
+                        self.selection.clear();
+                        self.label_selection.clear();
+                    }
+                    let wire = self.schematic.wire(id).copied().expect("hit wire");
+                    let before = self.schematic.clone();
+                    match self.wire_end_at(id, start) {
+                        Some(end) => {
+                            let original = match end {
+                                WireEnd::Start => wire.start,
+                                WireEnd::End => wire.end,
+                            };
+                            Some(Drag::ResizeWire {
+                                id,
+                                end,
+                                original,
+                                before,
+                            })
+                        }
+                        None => Some(Drag::TranslateWire {
+                            id,
+                            start,
+                            originals: (wire.start, wire.end),
+                            before,
+                        }),
+                    }
+                } else {
+                    Some(Drag::Marquee { start })
                 };
             }
             if response.dragged_by(PointerButton::Primary)
@@ -404,6 +529,43 @@ impl Editor {
                     }
                 }
             }
+            if response.dragged_by(PointerButton::Primary)
+                && let Some(cur_screen) = response.interact_pointer_pos()
+                && let Some(Drag::MoveLabel { id, .. }) = &self.drag
+            {
+                let p = snap(self.screen_to_world(rect, cur_screen));
+                if let Some(label) = self.schematic.label_mut(*id) {
+                    label.pos = p;
+                }
+            }
+            if response.dragged_by(PointerButton::Primary)
+                && let Some(cur_screen) = response.interact_pointer_pos()
+                && let Some(drag) = &self.drag
+            {
+                let world = self.screen_to_world(rect, cur_screen);
+                match drag {
+                    Drag::ResizeWire { id, end, .. } => {
+                        self.schematic.move_wire_endpoint(*id, *end, snap(world));
+                    }
+                    Drag::TranslateWire {
+                        id,
+                        start,
+                        originals,
+                        ..
+                    } => {
+                        let delta = (
+                            (world.0 - start.0).round() as i32,
+                            (world.1 - start.1).round() as i32,
+                        );
+                        self.schematic.set_wire_span(
+                            *id,
+                            (originals.0.0 + delta.0, originals.0.1 + delta.1),
+                            (originals.1.0 + delta.0, originals.1.1 + delta.1),
+                        );
+                    }
+                    _ => {}
+                }
+            }
             if response.drag_stopped_by(PointerButton::Primary) {
                 let cur = response
                     .interact_pointer_pos()
@@ -415,13 +577,27 @@ impl Editor {
                             let hi = (start.0.max(cur.0), start.1.max(cur.1));
                             let found = self.schematic.components_in_rect(lo, hi);
                             let found_wires = self.schematic.wires_in_rect(lo, hi);
+                            let found_labels: Vec<u64> = self
+                                .schematic
+                                .labels()
+                                .iter()
+                                .filter(|l| {
+                                    l.pos.0 as f32 >= lo.0
+                                        && (l.pos.0 as f32) <= hi.0
+                                        && l.pos.1 as f32 >= lo.1
+                                        && (l.pos.1 as f32) <= hi.1
+                                })
+                                .map(|l| l.id)
+                                .collect();
                             let shift = ctx.input(|i| i.modifiers.shift);
                             if shift {
                                 self.selection.extend(found);
                                 self.wire_selection.extend(found_wires);
+                                self.label_selection.extend(found_labels);
                             } else {
                                 self.selection = found.into_iter().collect();
                                 self.wire_selection = found_wires.into_iter().collect();
+                                self.label_selection = found_labels.into_iter().collect();
                             }
                         }
                     }
@@ -433,6 +609,44 @@ impl Editor {
                                 .component(*id)
                                 .is_some_and(|c| c.pos != *original)
                         });
+                        if moved {
+                            self.record_undo(before);
+                        }
+                    }
+                    Some(Drag::MoveLabel {
+                        id,
+                        original,
+                        before,
+                    }) => {
+                        let moved = self.schematic.label(id).is_some_and(|l| l.pos != original);
+                        if moved {
+                            self.record_undo(before);
+                        }
+                    }
+                    Some(Drag::ResizeWire {
+                        id,
+                        end,
+                        original,
+                        before,
+                    }) => {
+                        let moved = self.schematic.wire(id).is_some_and(|w| match end {
+                            WireEnd::Start => w.start,
+                            WireEnd::End => w.end,
+                        } != original);
+                        if moved {
+                            self.record_undo(before);
+                        }
+                    }
+                    Some(Drag::TranslateWire {
+                        id,
+                        originals,
+                        before,
+                        ..
+                    }) => {
+                        let moved = self
+                            .schematic
+                            .wire(id)
+                            .is_some_and(|w| (w.start, w.end) != originals);
                         if moved {
                             self.record_undo(before);
                         }
@@ -463,34 +677,64 @@ impl Editor {
                         }
                     }
                 }
+                Tool::Label => {
+                    let p = snap(world);
+                    if let Some(id) = self.label_at(world, 0.8) {
+                        if let Some(label) = self.schematic.label(id) {
+                            self.label_dialog = Some(LabelDialog {
+                                id: Some(id),
+                                pos: label.pos,
+                                name: label.name.clone(),
+                                first_frame: true,
+                                error: None,
+                            });
+                        }
+                    } else if self.attachable(p) {
+                        self.label_dialog = Some(LabelDialog {
+                            id: None,
+                            pos: p,
+                            name: String::new(),
+                            first_frame: true,
+                            error: None,
+                        });
+                    }
+                }
                 Tool::Select => {
                     let shift = ctx.input(|i| i.modifiers.shift);
-                    match self.schematic.component_at(world) {
-                        Some(hit) if shift => {
+                    if let Some(hit) = self.schematic.component_at(world) {
+                        if shift {
                             if !self.selection.insert(hit) {
                                 self.selection.remove(&hit);
                             }
-                        }
-                        Some(hit) => {
+                        } else {
                             self.selection = HashSet::from([hit]);
                             self.wire_selection.clear();
+                            self.label_selection.clear();
                         }
-                        None => match self.schematic.wire_at(world, 0.4) {
-                            Some(w) if shift => {
-                                if !self.wire_selection.insert(w) {
-                                    self.wire_selection.remove(&w);
-                                }
+                    } else if let Some(id) = self.label_at(world, 0.8) {
+                        if shift {
+                            if !self.label_selection.insert(id) {
+                                self.label_selection.remove(&id);
                             }
-                            Some(w) => {
-                                self.wire_selection = HashSet::from([w]);
-                                self.selection.clear();
+                        } else {
+                            self.label_selection = HashSet::from([id]);
+                            self.selection.clear();
+                            self.wire_selection.clear();
+                        }
+                    } else if let Some(w) = self.schematic.wire_at(world, 0.4) {
+                        if shift {
+                            if !self.wire_selection.insert(w) {
+                                self.wire_selection.remove(&w);
                             }
-                            None if !shift => {
-                                self.selection.clear();
-                                self.wire_selection.clear();
-                            }
-                            None => {}
-                        },
+                        } else {
+                            self.wire_selection = HashSet::from([w]);
+                            self.selection.clear();
+                            self.label_selection.clear();
+                        }
+                    } else if !shift {
+                        self.selection.clear();
+                        self.wire_selection.clear();
+                        self.label_selection.clear();
                     }
                 }
             }
@@ -514,6 +758,16 @@ impl Editor {
                     source: c.kind.is_source().then(|| SourceEdit::from_component(c)),
                     first_frame: true,
                 });
+            } else if let Some(id) = self.label_at(world, 0.8)
+                && let Some(label) = self.schematic.label(id)
+            {
+                self.label_dialog = Some(LabelDialog {
+                    id: Some(id),
+                    pos: label.pos,
+                    name: label.name.clone(),
+                    first_frame: true,
+                    error: None,
+                });
             }
         }
         if response.clicked_by(PointerButton::Secondary) && matches!(self.tool, Tool::Place(_)) {
@@ -536,6 +790,21 @@ impl Editor {
                 wire_color
             };
             painter.line_segment([a, b], Stroke::new(2.0, color));
+        }
+        // Endpoint handles on selected wires.
+        if self.tool == Tool::Select {
+            for &id in &self.wire_selection {
+                if let Some(w) = self.schematic.wire(id) {
+                    for p in [w.start, w.end] {
+                        let center = self.world_to_screen(rect, (p.0 as f32, p.1 as f32));
+                        painter.rect_filled(
+                            Rect::from_center_size(center, Vec2::splat(7.0)),
+                            1.0,
+                            selected_color,
+                        );
+                    }
+                }
+            }
         }
 
         // In-progress wire: preview the Manhattan route to the cursor.
@@ -583,6 +852,93 @@ impl Editor {
             let color = ui.visuals().text_color().gamma_multiply(0.45);
             self.draw_component(&painter, rect, &ghost, color, true);
         }
+        // Net labels on top of the wires, warning-colored when detached.
+        let detached: HashSet<u64> = nets
+            .nets
+            .iter()
+            .filter(|n| n.wires.is_empty() && n.pins.is_empty())
+            .flat_map(|n| n.labels.iter().copied())
+            .collect();
+        for label in self.schematic.labels() {
+            let color = if self.label_selection.contains(&label.id) {
+                selected_color
+            } else if detached.contains(&label.id) {
+                ui.visuals().warn_fg_color
+            } else {
+                wire_color
+            };
+            let anchor = self.world_to_screen(rect, (label.pos.0 as f32, label.pos.1 as f32));
+            painter.circle_filled(anchor, 2.5, color);
+            painter.text(
+                anchor + Vec2::new(3.0, -5.0),
+                egui::Align2::LEFT_BOTTOM,
+                &label.name,
+                egui::FontId::proportional(13.0),
+                color,
+            );
+        }
+        // Label placement ghost.
+        if let Tool::Label = self.tool
+            && let Some(g) = self.hover
+            && self.attachable(g)
+        {
+            let color = wire_color.gamma_multiply(0.45);
+            let anchor = self.world_to_screen(rect, (g.0 as f32, g.1 as f32));
+            painter.circle_stroke(anchor, 3.0, Stroke::new(1.5, color));
+            painter.text(
+                anchor + Vec2::new(3.0, -5.0),
+                egui::Align2::LEFT_BOTTOM,
+                "label",
+                egui::FontId::proportional(13.0),
+                color,
+            );
+        }
+        // Operating-point annotations.
+        if let Some(op) = &self.op_annotations {
+            let color = Color32::from_rgb(110, 170, 255);
+            let font = egui::FontId::proportional(12.0);
+            let names = net_names(&self.schematic, &nets);
+            for (i, net) in nets.nets.iter().enumerate() {
+                let Some(name) = names.get(i) else { continue };
+                if name.is_empty() || name == "0" {
+                    continue;
+                }
+                let Some(value) = op.node_voltage.get(&name.to_ascii_lowercase()) else {
+                    continue;
+                };
+                let Some(point) = net_point(&self.schematic, net) else {
+                    continue;
+                };
+                let anchor = self.world_to_screen(rect, (point.0 as f32, point.1 as f32));
+                painter.text(
+                    anchor + Vec2::new(0.0, -6.0),
+                    egui::Align2::CENTER_BOTTOM,
+                    format!("{}V", crate::format::si(*value)),
+                    font.clone(),
+                    color,
+                );
+            }
+            for component in self.schematic.components() {
+                if !component.kind.is_source() {
+                    continue;
+                }
+                let Some(value) = op
+                    .source_current
+                    .get(&component.designator.to_ascii_lowercase())
+                else {
+                    continue;
+                };
+                let (min, max) = component.bounds();
+                let anchor = self.world_to_screen(rect, (min.0 as f32, max.1 as f32 + 0.9));
+                painter.text(
+                    anchor,
+                    egui::Align2::LEFT_TOP,
+                    format!("I={}A", crate::format::si(*value)),
+                    font.clone(),
+                    color,
+                );
+            }
+        }
         // Junction dots on top of the wires they join.
         for p in &nets.junctions {
             painter.circle_filled(
@@ -615,6 +971,169 @@ impl Editor {
                 Stroke::new(1.0, sel.stroke.color),
                 egui::StrokeKind::Outside,
             );
+        }
+    }
+
+    // --- Wires ---
+
+    /// Endpoint of wire `id` within the resize tolerance of `world`.
+    fn wire_end_at(&self, id: u64, world: (f32, f32)) -> Option<WireEnd> {
+        let wire = self.schematic.wire(id)?;
+        let distance = |p: GridPos| {
+            let dx = p.0 as f32 - world.0;
+            let dy = p.1 as f32 - world.1;
+            (dx * dx + dy * dy).sqrt()
+        };
+        let (to_start, to_end) = (distance(wire.start), distance(wire.end));
+        if to_start <= WIRE_ENDPOINT_TOL && to_start <= to_end {
+            Some(WireEnd::Start)
+        } else if to_end <= WIRE_ENDPOINT_TOL {
+            Some(WireEnd::End)
+        } else {
+            None
+        }
+    }
+
+    // --- Net labels ---
+
+    /// Topmost label whose anchor is within `tol` grid units.
+    fn label_at(&self, world: (f32, f32), tol: f32) -> Option<u64> {
+        self.schematic
+            .labels()
+            .iter()
+            .rev()
+            .find(|label| {
+                let dx = label.pos.0 as f32 - world.0;
+                let dy = label.pos.1 as f32 - world.1;
+                (dx * dx + dy * dy).sqrt() <= tol
+            })
+            .map(|label| label.id)
+    }
+
+    /// A label can anchor on a wire (endpoints included) or a component pin.
+    fn attachable(&self, p: GridPos) -> bool {
+        self.schematic
+            .wires()
+            .iter()
+            .any(|wire| wire.contains_point(p))
+            || self
+                .schematic
+                .components()
+                .iter()
+                .any(|c| c.pin_positions().contains(&p))
+    }
+
+    /// Reject names the dialog must fix inline.
+    fn label_name_error(&self, id: Option<u64>, pos: GridPos, name: &str) -> Option<String> {
+        if labels::is_reserved_name(name) {
+            return Some("name is reserved (0 and net<digits> are auto-assigned)".to_string());
+        }
+        if !labels::is_valid_name(name) {
+            return Some(
+                "use letters, digits and underscores, starting with a letter or underscore"
+                    .to_string(),
+            );
+        }
+        let map = compute_nets(&self.schematic);
+        let Some(net) = net_at(&self.schematic, &map, pos) else {
+            // A detached label can still be renamed; new labels must attach.
+            return if id.is_some() {
+                None
+            } else {
+                Some("labels must be placed on a wire or pin".to_string())
+            };
+        };
+        if net.pins.iter().any(|&(cid, _)| {
+            self.schematic
+                .component(cid)
+                .is_some_and(|c| c.kind == ComponentKind::Ground)
+        }) {
+            return Some("the ground net is node 0 and cannot be named".to_string());
+        }
+        let lower = name.to_ascii_lowercase();
+        let conflict = net
+            .labels
+            .iter()
+            .filter(|&&lid| Some(lid) != id)
+            .filter_map(|&lid| self.schematic.label(lid))
+            .any(|l| l.name.to_ascii_lowercase() != lower);
+        if conflict {
+            return Some("this net already has a differently named label".to_string());
+        }
+        None
+    }
+
+    /// Apply a validated label edit as one undo step.
+    fn commit_label(&mut self, id: Option<u64>, pos: GridPos, name: String) {
+        match id {
+            Some(id) => {
+                let changed = self
+                    .schematic
+                    .label(id)
+                    .is_some_and(|label| label.name != name);
+                if changed {
+                    self.push_undo();
+                    if let Some(label) = self.schematic.label_mut(id) {
+                        label.name = name;
+                    }
+                }
+            }
+            None => {
+                self.push_undo();
+                self.schematic.add_label(name, pos);
+            }
+        }
+    }
+
+    fn label_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dlg) = &mut self.label_dialog else {
+            return;
+        };
+        let renaming = dlg.id.is_some();
+        let mut open = true;
+        let mut apply = false;
+        let mut cancel = false;
+        egui::Window::new(if renaming {
+            "Rename net label"
+        } else {
+            "Name net"
+        })
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Name");
+                let edit = ui.text_edit_singleline(&mut dlg.name);
+                if dlg.first_frame {
+                    edit.request_focus();
+                }
+            });
+            if let Some(error) = &dlg.error {
+                ui.label(egui::RichText::new(error).color(Color32::from_rgb(235, 90, 90)));
+            }
+            dlg.first_frame = false;
+            ui.horizontal(|ui| {
+                apply = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                cancel = ui.button("Cancel").clicked();
+            });
+        });
+
+        if apply {
+            let (id, pos, name) = {
+                let dlg = self.label_dialog.as_ref().expect("dialog open");
+                (dlg.id, dlg.pos, dlg.name.trim().to_string())
+            };
+            if let Some(error) = self.label_name_error(id, pos, &name) {
+                if let Some(dlg) = &mut self.label_dialog {
+                    dlg.error = Some(error);
+                }
+            } else {
+                self.label_dialog = None;
+                self.commit_label(id, pos, name);
+            }
+        } else if cancel || !open {
+            self.label_dialog = None;
         }
     }
 
@@ -854,6 +1373,20 @@ impl Editor {
     }
 }
 
+/// Net containing a point (wire interior or coincident pin), if any.
+fn net_at<'a>(s: &Schematic, map: &'a NetMap, pos: GridPos) -> Option<&'a Net> {
+    map.nets.iter().find(|net| {
+        net.wires
+            .iter()
+            .any(|&wid| s.wire(wid).is_some_and(|w| w.contains_point(pos)))
+            || net.pins.iter().any(|&(cid, pidx)| {
+                s.component(cid)
+                    .and_then(|c| c.pin_positions().get(pidx).copied())
+                    == Some(pos)
+            })
+    })
+}
+
 fn param_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
     ui.horizontal(|ui| {
         ui.label(label);
@@ -1083,5 +1616,123 @@ mod undo_tests {
             e.undo();
         }
         assert_eq!(e.schematic.components().len(), 5);
+    }
+}
+
+#[cfg(test)]
+mod label_tests {
+    use super::*;
+
+    fn editor_with_wire() -> Editor {
+        let mut editor = Editor::default();
+        assert!(editor.schematic.add_wire((0, 0), (10, 0)).is_some());
+        editor
+    }
+
+    #[test]
+    fn label_names_are_validated_inline() {
+        let editor = editor_with_wire();
+        assert!(
+            editor
+                .label_name_error(None, (5, 0), "1bad")
+                .unwrap()
+                .contains("letters")
+        );
+        assert!(
+            editor
+                .label_name_error(None, (5, 0), "net2")
+                .unwrap()
+                .contains("reserved")
+        );
+        assert!(
+            editor
+                .label_name_error(None, (50, 50), "out")
+                .unwrap()
+                .contains("wire or pin")
+        );
+        assert!(editor.label_name_error(None, (5, 0), "out").is_none());
+        assert!(editor.attachable((5, 0)));
+        assert!(!editor.attachable((5, 1)));
+    }
+
+    #[test]
+    fn conflicting_labels_are_rejected_but_same_name_is_allowed() {
+        let mut editor = editor_with_wire();
+        editor.schematic.add_label("in", (2, 0));
+        assert!(editor.label_name_error(None, (8, 0), "out").is_some());
+        assert!(editor.label_name_error(None, (8, 0), "IN").is_none());
+    }
+
+    #[test]
+    fn ground_net_cannot_be_named() {
+        let mut editor = Editor::default();
+        editor
+            .schematic
+            .add_component(ComponentKind::Ground, (0, 0));
+        assert!(editor.schematic.add_wire((0, 0), (5, 0)).is_some());
+        assert!(editor.label_name_error(None, (2, 0), "gnd").is_some());
+    }
+
+    #[test]
+    fn detached_label_can_still_be_renamed() {
+        let mut editor = Editor::default();
+        let id = editor.schematic.add_label("old", (40, 40));
+        assert!(editor.label_name_error(Some(id), (40, 40), "new").is_none());
+    }
+
+    #[test]
+    fn commit_label_places_renames_and_undoes() {
+        let mut editor = editor_with_wire();
+        editor.commit_label(None, (5, 0), "out".to_string());
+        assert_eq!(editor.schematic.labels().len(), 1);
+        let id = editor.schematic.labels()[0].id;
+        assert_eq!(editor.schematic.label(id).unwrap().name, "out");
+
+        editor.undo();
+        assert!(editor.schematic.labels().is_empty());
+        editor.redo();
+        assert_eq!(editor.schematic.labels().len(), 1);
+
+        editor.commit_label(Some(id), (5, 0), "vout".to_string());
+        assert_eq!(editor.schematic.label(id).unwrap().name, "vout");
+        editor.undo();
+        assert_eq!(editor.schematic.label(id).unwrap().name, "out");
+    }
+}
+
+#[cfg(test)]
+mod wire_tests {
+    use super::*;
+
+    #[test]
+    fn endpoint_hit_testing_prefers_the_near_end() {
+        let mut editor = Editor::default();
+        let id = editor.schematic.add_wire((0, 0), (5, 0)).unwrap();
+        assert_eq!(editor.wire_end_at(id, (0.2, 0.1)), Some(WireEnd::Start));
+        assert_eq!(editor.wire_end_at(id, (4.8, 0.0)), Some(WireEnd::End));
+        assert_eq!(editor.wire_end_at(id, (2.5, 0.0)), None);
+    }
+
+    #[test]
+    fn wire_resize_and_translate_are_undoable() {
+        let mut editor = Editor::default();
+        let id = editor.schematic.add_wire((0, 0), (5, 0)).unwrap();
+
+        let before = editor.schematic.clone();
+        assert!(
+            editor
+                .schematic
+                .move_wire_endpoint(id, WireEnd::End, (8, 0))
+        );
+        editor.record_undo(before);
+
+        let before = editor.schematic.clone();
+        assert!(editor.schematic.translate_wire(id, (0, 2)));
+        editor.record_undo(before);
+
+        editor.undo();
+        assert_eq!(editor.schematic.wire(id).unwrap().end, (8, 0));
+        editor.undo();
+        assert_eq!(editor.schematic.wire(id).unwrap().end, (5, 0));
     }
 }

@@ -1,5 +1,5 @@
 {
-  "format_version": 1,
+  "format_version": 2,
   "schematic": {
     "components": [
       {
@@ -50,6 +50,10 @@
       { "id": 7, "start": [43, 18], "end": [30, 18] },
       { "id": 8, "start": [30, 18], "end": [30, 13] }
     ],
-    "next_id": 9
+    "labels": [
+      { "id": 9, "name": "in", "pos": [33, 7] },
+      { "id": 10, "name": "out", "pos": [43, 9] }
+    ],
+    "next_id": 11
   }
 }

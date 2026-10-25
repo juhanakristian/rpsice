@@ -10,6 +10,13 @@ pub enum Orientation {
     Vertical,
 }
 
+/// Which end of a wire a drag is moving.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WireEnd {
+    Start,
+    End,
+}
+
 /// A single straight wire segment. Wires are always axis-aligned; the
 /// editor routes diagonal drags as an L of two segments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

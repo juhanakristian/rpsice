@@ -1,5 +1,5 @@
 {
-  "format_version": 1,
+  "format_version": 2,
   "schematic": {
     "components": [
       {
@@ -134,6 +134,24 @@
         ]
       }
     ],
-    "next_id": 11
+    "labels": [
+      {
+        "id": 11,
+        "name": "in",
+        "pos": [
+          23,
+          9
+        ]
+      },
+      {
+        "id": 12,
+        "name": "out",
+        "pos": [
+          35,
+          9
+        ]
+      }
+    ],
+    "next_id": 13
   }
 }

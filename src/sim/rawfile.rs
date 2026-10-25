@@ -8,6 +8,8 @@
 //! `real,imag`. Binary rawfiles are rejected; the runner forces ASCII via
 //! `set filetype=ascii`.
 
+use std::collections::HashMap;
+
 use thiserror::Error;
 
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -217,6 +219,42 @@ impl RawFile {
     pub fn num_points(&self) -> usize {
         self.data.first().map_or(0, Vec::len)
     }
+
+    /// First-point values of node-voltage variables, keyed by lowercased
+    /// node name (`v(out)` → `out`). Intended for operating-point files.
+    pub fn node_voltages(&self) -> HashMap<String, f64> {
+        let mut voltages = HashMap::new();
+        for (i, variable) in self.variables.iter().enumerate() {
+            let name = variable.name.to_ascii_lowercase();
+            if let Some(node) = name
+                .strip_prefix("v(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                && let Some(value) = self.data[i].first()
+            {
+                voltages.insert(node.to_string(), value.real());
+            }
+        }
+        voltages
+    }
+
+    /// First-point values of source branch currents, keyed by lowercased
+    /// designator (`i(v1)` or `v1#branch` → `v1`).
+    pub fn branch_currents(&self) -> HashMap<String, f64> {
+        let mut currents = HashMap::new();
+        for (i, variable) in self.variables.iter().enumerate() {
+            let name = variable.name.to_ascii_lowercase();
+            let designator = name
+                .strip_prefix("i(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .or_else(|| name.strip_suffix("#branch"));
+            if let Some(designator) = designator
+                && let Some(value) = self.data[i].first()
+            {
+                currents.insert(designator.to_string(), value.real());
+            }
+        }
+        currents
+    }
 }
 
 fn parse_value(tok: &str) -> Result<Value, ParseError> {
@@ -372,6 +410,25 @@ Values:
         assert_eq!(raw.variables[2].kind, "current");
         assert_eq!(raw.real_series("v(out)").unwrap(), vec![0.5]);
         assert_eq!(raw.real_series("i(v1)").unwrap(), vec![-5e-4]);
+    }
+
+    #[test]
+    fn operating_point_maps_nodes_and_branch_currents() {
+        let raw = RawFile::parse(OP_SAMPLE).unwrap();
+        let voltages = raw.node_voltages();
+        assert_eq!(voltages.get("in"), Some(&1.0));
+        assert_eq!(voltages.get("out"), Some(&0.5));
+        assert_eq!(voltages.get("v1"), None, "not a node name");
+
+        let currents = raw.branch_currents();
+        assert_eq!(currents.get("v1"), Some(&-5e-4));
+    }
+
+    #[test]
+    fn branch_current_names_with_hash_suffix_are_mapped() {
+        let text = OP_SAMPLE.replace("\ti(v1)\tcurrent", "\tv1#branch\tcurrent");
+        let raw = RawFile::parse(&text).unwrap();
+        assert_eq!(raw.branch_currents().get("v1"), Some(&-5e-4));
     }
 
     #[test]

@@ -1,15 +1,16 @@
 //! Schematic → SPICE netlist generation and pre-run validation.
 //!
 //! Net names are derived from connectivity: the net containing a ground
-//! symbol becomes `0`, every other net gets `net0`, `net1`, … in a
-//! geometry-stable order (topmost-leftmost point first). Ground symbols
-//! emit no netlist line; their pins only define node `0`.
+//! symbol becomes `0`, labelled nets use the label name, and the rest get
+//! `net0`, `net1`, … in a geometry-stable order. Ground symbols emit no
+//! netlist line; their pins only define node `0`.
 
 use std::collections::HashMap;
 
 use crate::analysis::Analyses;
-use crate::schematic::nets::{Net, NetMap, compute_nets};
-use crate::schematic::{ComponentKind, GridPos, Schematic};
+use crate::schematic::labels;
+use crate::schematic::nets::{compute_nets, net_names};
+use crate::schematic::{ComponentKind, Schematic};
 
 /// Problems found while generating the netlist.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -101,6 +102,9 @@ pub fn generate(s: &Schematic) -> Netlist {
             .errors
             .push("no ground: place a GND symbol so node 0 is defined".to_string());
     }
+    let label_validation = labels::validate(s, &map);
+    validation.errors.extend(label_validation.errors);
+    validation.warnings.extend(label_validation.warnings);
 
     let mut lines = vec!["* rspice netlist".to_string()];
     for c in s.components() {
@@ -202,58 +206,10 @@ fn value_is_valid(kind: ComponentKind, value: &str) -> bool {
     false
 }
 
-/// One name per net in `map`, index-aligned with `map.nets`.
-fn net_names(s: &Schematic, map: &NetMap) -> Vec<String> {
-    let mut names = vec![String::new(); map.nets.len()];
-    let mut rest = Vec::new();
-    for (i, net) in map.nets.iter().enumerate() {
-        let is_ground = net.pins.iter().any(|&(cid, _)| {
-            s.component(cid)
-                .is_some_and(|c| c.kind == ComponentKind::Ground)
-        });
-        if is_ground {
-            names[i] = "0".to_string();
-        } else {
-            rest.push((i, net_key(s, net)));
-        }
-    }
-    rest.sort_by_key(|&(i, key)| (key, i));
-    for (n, (i, _)) in rest.into_iter().enumerate() {
-        names[i] = format!("net{n}");
-    }
-    names
-}
-
-/// Topmost-leftmost point in the net, used to make auto names stable
-/// regardless of wire insertion order.
-fn net_key(s: &Schematic, net: &Net) -> GridPos {
-    let mut key: Option<GridPos> = None;
-    let mut visit = |p: GridPos| {
-        key = Some(match key {
-            Some(k) if (k.1, k.0) <= (p.1, p.0) => k,
-            _ => p,
-        });
-    };
-    for &(cid, pidx) in &net.pins {
-        if let Some(c) = s.component(cid)
-            && let Some(&p) = c.pin_positions().get(pidx)
-        {
-            visit(p);
-        }
-    }
-    for &wid in &net.wires {
-        if let Some(w) = s.wire(wid) {
-            visit(w.start);
-            visit(w.end);
-        }
-    }
-    key.unwrap_or((0, 0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schematic::{PulseParams, Rotation, SinParams, Waveform};
+    use crate::schematic::{GridPos, PulseParams, Rotation, SinParams, Waveform};
 
     fn wire(s: &mut Schematic, a: GridPos, b: GridPos) {
         assert!(s.add_wire(a, b).is_some(), "wire {a:?}-{b:?} rejected");
@@ -292,6 +248,52 @@ mod tests {
              .end\n"
         );
         assert_eq!(netlist.validation, Validation::default());
+    }
+
+    /// The RC filter with named `in` / `out` nets.
+    fn rc_lowpass_labelled() -> Schematic {
+        let mut s = rc_lowpass();
+        s.add_label("in", (3, -8));
+        s.add_label("out", (13, -3));
+        s
+    }
+
+    #[test]
+    fn labelled_rc_compiles_to_expected_netlist() {
+        let netlist = generate(&rc_lowpass_labelled());
+        assert_eq!(
+            netlist.text,
+            "* rspice netlist\n\
+             V1 in 0 1 AC 1\n\
+             R1 in out 1k\n\
+             C1 out 0 1u\n\
+             .end\n"
+        );
+        assert_eq!(netlist.validation, Validation::default());
+    }
+
+    #[test]
+    fn label_rules_flow_into_netlist_validation() {
+        let mut s = rc_lowpass_labelled();
+        s.add_label("alternate", (13, 4)); // same net as `out`
+        let v = generate(&s).validation;
+        assert!(
+            v.errors.iter().any(|e| e.contains("conflicting labels")),
+            "{v:?}"
+        );
+
+        let mut s = rc_lowpass();
+        s.add_label("floating", (50, 50));
+        let v = generate(&s).validation;
+        assert!(
+            v.warnings.iter().any(|w| w.contains("not attached")),
+            "{v:?}"
+        );
+
+        let mut s = rc_lowpass();
+        s.add_label("gnd", (0, 6)); // on the ground return wire
+        let v = generate(&s).validation;
+        assert!(v.errors.iter().any(|e| e.contains("ground net")), "{v:?}");
     }
 
     #[test]

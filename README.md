@@ -36,34 +36,52 @@ cargo run --release
 2. **Wire** — press `W` (or the Wire button) and click grid points to route
    Manhattan wires. `Esc` ends a chain, `Esc` again leaves wire mode. Wires
    meeting at a T get a junction dot; crossing wires are *not* connected.
-   Unconnected pins are ringed in red.
-3. **Edit** — press `V` for the Select tool. Drag to move, drag empty space
+   Unconnected pins are ringed in red. With the Select tool, drag a selected
+   wire's endpoint handle to resize it, or drag the middle to translate it.
+3. **Label nets** — press `L` and click a wire or pin to name its net (`in`,
+   `out`, …). Labels are case-insensitive; equal names join nets, while
+   conflicting names on one net and labels on ground are rejected. `0` and
+   `net<digits>` are reserved.
+4. **Edit** — press `V` for the Select tool. Drag to move, drag empty space
    for a marquee, `Del` to delete, double-click for the component dialog.
    Sources get DC / SIN / PULSE parameters and an AC amplitude.
-4. **Simulate** — open **Simulate → Configure analyses…** and enable any of
+5. **Simulate** — open **Simulate → Configure analyses…** and enable any of
    OP, TRAN, AC and DC sweep. **Run** executes one ngspice process per enabled
    analysis, in parallel, with live console output and Cancel.
-5. **Inspect** — each analysis gets its own results tab. Tick node variables
+6. **Inspect** — each analysis gets its own results tab. Tick node variables
    to plot them; AC tabs have a log-frequency axis and a magnitude/phase
-   toggle; OP renders a node-voltage and branch-current table.
-6. **Persist** — projects save as versioned JSON (**File → Save**). Recent
-   edits undo with `Ctrl/Cmd+Z`, redo with `Ctrl/Cmd+Shift+Z`.
-7. **Navigate** — middle- or right-drag pans, the wheel zooms around the
+   toggle; OP renders a node-voltage and branch-current table. Enable
+   **Cursors** for A/B handles and a per-signal A/B/Δ readout.
+   **View → Show operating point** annotates node voltages and source
+   currents on the schematic after an OP run.
+7. **Persist** — projects save as versioned JSON (format 2, including net
+   labels and analysis settings). **File → Export netlist…** writes the
+   preview deck as `.cir`. Drafts prompt Save/Discard/Cancel before being
+   replaced or closed. Undo with `Ctrl/Cmd+Z`, redo with `Ctrl/Cmd+Shift+Z`.
+8. **Navigate** — middle- or right-drag pans, the wheel zooms around the
    cursor, and **Reset view** restores the default view.
 
 **File → Examples** loads a voltage divider, an RC low-pass filter, or an RLC
-resonator, each ready to run (AC is preset for the RC and RLC examples).
+resonator, each ready to run (AC is preset for the RC and RLC examples, and
+the nets are labelled `in`/`out` or `drive`/`out`).
 
 ## Acceptance walkthrough
 
 1. **File → Examples → RC low-pass filter**.
 2. **Simulate → Configure analyses…**: enable AC (decade, 10 points, 1 Hz to
    1 MHz) alongside the default TRAN, then **Run**.
-3. In the **TRAN** tab, tick `v(net1)` — the node charges to ~1 V.
-   In the **AC** tab, tick `v(net1)` and switch between **Magnitude** and
+3. In the **TRAN** tab, tick `v(out)` — the node charges to ~1 V.
+   In the **AC** tab, tick `v(out)` and switch between **Magnitude** and
    **Phase** — the magnitude rolls off at the ~159 Hz corner and phase
    approaches −90°.
-4. **File → Save**, quit, reopen with **File → Open…**, and **Run** again.
+4. Toggle **Cursors** and drag A/B to read values and Δ at two points.
+5. Enable OP in **Simulate…**, run it, then use **View → Show operating
+   point** to see node voltages and source currents on the canvas.
+6. Drag a wire endpoint, then **File → Export netlist…** and inspect the
+   `.cir`. Try **File → New** — the unsaved-changes prompt appears; choose
+   **Cancel**.
+7. **File → Save**, quit, reopen with **File → Open…**, and **Run** again:
+   labels and analysis settings are restored.
 
 ## Tests
 
@@ -85,7 +103,8 @@ src/
   analysis.rs  OP/DC/AC/TRAN configuration and analysis lines
   sim/         ngspice process runner and ASCII rawfile parser
   project/     versioned JSON projects and app settings
-  editor.rs    canvas, tools, symbol drawing, undo
-  app.rs       panels, menus, dialogs, results tabs
+  editor.rs    canvas, tools, symbol drawing, labels, undo, OP overlay
+  format.rs    engineering-number formatting
+  app.rs       panels, menus, dialogs, results tabs, cursors, dirty guard
 examples/      bundled example projects
 ```
