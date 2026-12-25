@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use crate::analysis::Analyses;
-use crate::models::{self, DeviceModel};
+use crate::models::{DeviceModel, ModelStore};
 use crate::schematic::labels;
 use crate::schematic::nets::{compute_nets, net_names};
 use crate::schematic::{Component, ComponentKind, Schematic};
@@ -82,7 +82,14 @@ impl Netlist {
 /// Compile the schematic to SPICE netlist text and collect validation
 /// messages. The text is best-effort even when `validation` reports errors,
 /// so the preview panel always has something to show.
+///
+/// Devices can use the bundled models only; see [`generate_with`].
 pub fn generate(s: &Schematic) -> Netlist {
+    generate_with(s, &ModelStore::default())
+}
+
+/// Like [`generate`], with the project's own models as well.
+pub fn generate_with(s: &Schematic, models: &ModelStore) -> Netlist {
     let map = compute_nets(s);
     let names = net_names(s, &map);
 
@@ -118,12 +125,14 @@ pub fn generate(s: &Schematic) -> Netlist {
             .map(|i| pin_net.get(&(c.id, i)).copied().unwrap_or("?"))
             .collect();
         if c.kind.is_nonlinear() {
-            if let Some(model) = resolve_model(c, &mut validation)
+            let model = resolve_model(c, models, &mut validation);
+            if let Some(model) = model
                 && !used_models.contains(&model)
             {
                 used_models.push(model);
             }
-            lines.push(device_line(c, &nodes, &mut validation));
+            let vdmos = model.is_some_and(|m| m.vdmos);
+            lines.push(device_line(c, &nodes, vdmos, &mut validation));
             continue;
         }
         let base_value = c.spice_value();
@@ -172,9 +181,13 @@ pub fn generate(s: &Schematic) -> Netlist {
 
 /// Netlist line of a diode, BJT or MOSFET, reporting bad instance
 /// parameters. `nodes` are in [`ComponentKind::pin_names`] order.
-fn device_line(c: &Component, nodes: &[&str], validation: &mut Validation) -> String {
+fn device_line(c: &Component, nodes: &[&str], vdmos: bool, validation: &mut Validation) -> String {
     let mut nodes = nodes.to_vec();
     let params = match c.kind {
+        // ngspice rejects W and L on these, and they have no bulk node.
+        ComponentKind::Nmos | ComponentKind::Pmos if vdmos => {
+            vec![("M", "multiplier", &c.multiplier)]
+        }
         ComponentKind::Nmos | ComponentKind::Pmos => {
             // Discrete parts have three pins: the bulk is tied to the source.
             nodes.push(nodes[2]);
@@ -203,12 +216,16 @@ fn device_line(c: &Component, nodes: &[&str], validation: &mut Validation) -> St
 
 /// Find the model a device refers to, reporting a missing, unknown or
 /// incompatible one.
-fn resolve_model(c: &Component, validation: &mut Validation) -> Option<&'static DeviceModel> {
+fn resolve_model<'a>(
+    c: &Component,
+    models: &'a ModelStore,
+    validation: &mut Validation,
+) -> Option<&'a DeviceModel> {
     let name = c.model.trim();
     let error = if name.is_empty() {
         format!("{}: no model selected", c.designator)
     } else {
-        match models::builtin(name) {
+        match models.get(name) {
             Some(model) if model.kind.accepts(c.kind) => return Some(model),
             Some(model) => format!(
                 "{}: model '{name}' is for a different device type ({})",
@@ -274,6 +291,7 @@ fn value_is_valid(kind: ComponentKind, value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models;
     use crate::schematic::{GridPos, PulseParams, Rotation, SinParams, Waveform};
 
     fn wire(s: &mut Schematic, a: GridPos, b: GridPos) {
@@ -633,6 +651,36 @@ mod tests {
                 card("IRF9540"),
             )
         );
+    }
+
+    #[test]
+    fn custom_models_are_emitted_verbatim_when_used() {
+        let (mut s, d1, _) = diode_chain();
+        s.component_mut(d1).unwrap().model = "red".into();
+        assert_eq!(generate(&s).validation.errors, ["D1: unknown model 'red'"]);
+
+        let card = ".model Red D(IS=1e-20 ; guess\n+ N=1.8)";
+        let mut store = ModelStore::default();
+        store.save(None, card).unwrap();
+        store.save(None, ".model Unused D(IS=1n)").unwrap();
+        let netlist = generate_with(&s, &store);
+        assert!(!netlist.validation.has_errors(), "{:?}", netlist.validation);
+        assert!(netlist.text.contains(card), "{}", netlist.text);
+        assert!(!netlist.text.contains("Unused"), "{}", netlist.text);
+    }
+
+    #[test]
+    fn vdmos_parts_have_no_bulk_or_geometry() {
+        let mut s = Schematic::new();
+        let id = s.add_component(ComponentKind::Nmos, (0, 0));
+        s.add_component(ComponentKind::Ground, (0, 3));
+        s.add_label("d", (0, -3));
+        s.add_label("g", (-3, 0));
+        s.component_mut(id).unwrap().model = "Power".into();
+        let mut store = ModelStore::default();
+        store.save(None, ".model Power VDMOS(Vto=3 Kp=20)").unwrap();
+        let text = generate_with(&s, &store).text;
+        assert!(text.contains("\nM1 d g 0 Power M=1\n"), "{text}");
     }
 
     #[test]

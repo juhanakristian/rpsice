@@ -1,6 +1,7 @@
 mod app;
 mod editor;
 mod format;
+mod models_window;
 
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();

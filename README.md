@@ -45,6 +45,10 @@ cargo run --release
 4. **Edit** — press `V` for the Select tool. Drag to move, drag empty space
    for a marquee, `Del` to delete, double-click for the component dialog.
    Sources get DC / SIN / PULSE parameters and an AC amplitude.
+   Diodes and transistors get a model and instance parameters instead.
+   **View → Models…** shows the bundled models and lets you paste in your own
+   `.model` cards (D, NPN, PNP, NMOS, PMOS or VDMOS), which are saved with the
+   project.
 5. **Simulate** — open **Simulate → Configure analyses…** and enable any of
    OP, TRAN, AC and DC sweep. **Run** executes one ngspice process per enabled
    analysis, in parallel, with live console output and Cancel.

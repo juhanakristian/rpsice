@@ -10,6 +10,10 @@ use thiserror::Error;
 
 use crate::schematic::ComponentKind;
 
+mod store;
+
+pub use store::ModelStore;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelKind {
     Diode,
@@ -28,6 +32,17 @@ impl ModelKind {
             ModelKind::Pnp => "PNP",
             ModelKind::Nmos => "N-channel MOSFET",
             ModelKind::Pmos => "P-channel MOSFET",
+        }
+    }
+
+    /// Compact label for lists.
+    pub fn short_label(self) -> &'static str {
+        match self {
+            ModelKind::Diode => "D",
+            ModelKind::Npn => "NPN",
+            ModelKind::Pnp => "PNP",
+            ModelKind::Nmos => "NMOS",
+            ModelKind::Pmos => "PMOS",
         }
     }
 
@@ -64,6 +79,10 @@ pub enum ModelError {
     TrailingText { name: String, text: String },
     #[error("line {line} must start with '+' to continue the model card: '{text}'")]
     BadContinuation { line: usize, text: String },
+    #[error("'{0}' is a bundled model: choose another name")]
+    Reserved(String),
+    #[error("this project already has a model named '{0}'")]
+    Duplicate(String),
 }
 
 /// One parsed `.model` card.
@@ -71,6 +90,9 @@ pub enum ModelError {
 pub struct DeviceModel {
     pub name: String,
     pub kind: ModelKind,
+    /// A power MOSFET of ngspice's `VDMOS` type. Those have no separate bulk
+    /// and no W/L.
+    pub vdmos: bool,
     /// Card text as written, without surrounding blank space.
     pub card: String,
 }
@@ -116,8 +138,15 @@ impl DeviceModel {
         Ok(Self {
             name,
             kind,
+            vdmos: type_name.eq_ignore_ascii_case("vdmos"),
             card: card.to_string(),
         })
+    }
+
+    /// The card's text with another model name.
+    pub fn renamed(&self, name: &str) -> String {
+        let (keyword, rest) = self.card.split_at(".model".len());
+        format!("{keyword}{}", rest.replacen(&self.name, name, 1))
     }
 }
 

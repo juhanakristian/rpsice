@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::{Color32, Key, Painter, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
-use rspice::models;
+use rspice::models::ModelStore;
 use rspice::schematic::labels;
 use rspice::schematic::nets::{Net, NetMap, compute_nets, net_names, net_point};
 use rspice::schematic::{
@@ -182,6 +182,7 @@ pub struct Editor {
     place_rotation: Rotation,
     drag: Option<Drag>,
     dialog: Option<EditDialog>,
+    models_request: Option<String>,
     /// Grid coordinates under the cursor, for the status hint.
     hover: Option<GridPos>,
     /// In-progress wire chain anchor (Wire tool).
@@ -205,6 +206,7 @@ impl Default for Editor {
             place_rotation: Rotation::R0,
             drag: None,
             dialog: None,
+            models_request: None,
             hover: None,
             wire_anchor: None,
             wire_selection: HashSet::new(),
@@ -219,12 +221,12 @@ impl Default for Editor {
 
 impl Editor {
     /// Render toolbar + canvas; called inside the central panel.
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
+    pub fn ui(&mut self, ui: &mut egui::Ui, models: &ModelStore) {
         self.toolbar(ui);
         ui.separator();
         egui::Panel::bottom("editor_status_bar").show(ui, |ui| self.status_bar(ui));
         self.canvas(ui);
-        self.edit_dialog(ui.ctx());
+        self.edit_dialog(ui.ctx(), models);
         self.label_dialog(ui.ctx());
     }
 
@@ -1172,7 +1174,31 @@ impl Editor {
         }
     }
 
-    fn edit_dialog(&mut self, ctx: &egui::Context) {
+    #[cfg(test)]
+    pub fn open_dialog_for_test(&mut self, id: u64) {
+        let c = self.schematic.component(id).unwrap();
+        self.dialog = Some(EditDialog {
+            id,
+            designator: c.designator.clone(),
+            value: c.value.clone(),
+            show_value: false,
+            source: None,
+            device: Some(DeviceEdit::from_component(c)),
+            first_frame: false,
+        });
+    }
+
+    #[cfg(test)]
+    pub fn dialog_is_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+
+    /// Model whose card the user asked to see in the Models window, if any.
+    pub fn take_models_request(&mut self) -> Option<String> {
+        self.models_request.take()
+    }
+
+    fn edit_dialog(&mut self, ctx: &egui::Context, models: &ModelStore) {
         let Some(dlg) = &mut self.dialog else { return };
         let EditDialog {
             designator,
@@ -1184,6 +1210,8 @@ impl Editor {
             ..
         } = dlg;
 
+        let enter = ctx.input(|i| i.key_pressed(Key::Enter))
+            && !ctx.memory(|m| m.has_focus(crate::models_window::card_editor_id()));
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
@@ -1256,20 +1284,20 @@ impl Editor {
                         egui::ComboBox::from_id_salt("device_model")
                             .selected_text(selected.to_string())
                             .show_ui(ui, |ui| {
-                                for m in models::builtins() {
-                                    if m.kind.accepts(dev.kind) {
-                                        ui.selectable_value(
-                                            &mut dev.model,
-                                            m.name.clone(),
-                                            &m.name,
-                                        );
-                                    }
+                                for m in models.compatible(dev.kind) {
+                                    ui.selectable_value(&mut dev.model, m.name.clone(), &m.name);
                                 }
                             });
+                        if ui.button("Edit models…").clicked() {
+                            self.models_request = Some(dev.model.clone());
+                        }
                     });
                     if matches!(dev.kind, ComponentKind::Nmos | ComponentKind::Pmos) {
-                        param_row(ui, "Width (W)", &mut dev.width);
-                        param_row(ui, "Length (L)", &mut dev.length);
+                        // VDMOS power parts have no geometry.
+                        if !models.get(&dev.model).is_some_and(|m| m.vdmos) {
+                            param_row(ui, "Width (W)", &mut dev.width);
+                            param_row(ui, "Length (L)", &mut dev.length);
+                        }
                         param_row(ui, "Multiplier (M)", &mut dev.multiplier);
                     } else {
                         param_row(ui, "Area", &mut dev.area);
@@ -1277,7 +1305,7 @@ impl Editor {
                 }
                 *first_frame = false;
                 ui.horizontal(|ui| {
-                    if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
+                    if ui.button("OK").clicked() || enter {
                         apply = true;
                     }
                     if ui.button("Cancel").clicked() {

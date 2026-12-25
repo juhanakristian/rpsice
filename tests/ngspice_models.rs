@@ -5,8 +5,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use rspice::analysis::AnalysisKind;
-use rspice::models::{ModelKind, builtins};
-use rspice::netlist::generate;
+use rspice::models::{ModelKind, ModelStore, builtins};
+use rspice::netlist::{generate, generate_with};
 use rspice::schematic::{ComponentKind, Rotation, Schematic, SinParams, Waveform};
 use rspice::sim::{RawFile, SimHandle, SimStatus};
 
@@ -230,4 +230,53 @@ fn mosfet_switch_example_toggles() {
             "cycle {cycle}"
         );
     }
+}
+
+/// Custom cards survive a save and reload, and simulate, including a VDMOS
+/// part of the kind manufacturers publish.
+#[test]
+fn custom_models_simulate_after_reload() {
+    if !ngspice_available() {
+        eprintln!("skipping custom_models_simulate_after_reload: ngspice not installed");
+        return;
+    }
+    let peak = |models: &ModelStore, schematic: &Schematic| {
+        let netlist = generate_with(schematic, models);
+        assert!(netlist.validation.is_clean(), "{:?}", netlist.validation);
+        let raw = run(&netlist.run_deck(".tran 5u 2m"));
+        let out = raw.real_series("v(out)").expect("v(out)");
+        out.iter().copied().fold(f64::MIN, f64::max)
+    };
+    let mut project = rspice::project::Project {
+        schematic: rectifier("RedLed"),
+        ..Default::default()
+    };
+    project
+        .models
+        .save(None, ".model RedLed D(IS=1e-20 N=1.7\n+ RS=2)")
+        .unwrap();
+    let project = rspice::project::from_json(&rspice::project::to_json(&project)).unwrap();
+    // An LED drops far more than a silicon diode's 0.7 V.
+    let led = peak(&project.models, &project.schematic);
+    assert!((3.0..3.6).contains(&led), "{led}");
+
+    let mut switch =
+        rspice::project::from_json(include_str!("../examples/mosfet_switch.json")).unwrap();
+    switch
+        .models
+        .save(None, ".model Power VDMOS(Vto=3 Kp=20 Rd=20m Rs=10m Cgs=1n)")
+        .unwrap();
+    let fet = switch
+        .schematic
+        .components()
+        .iter()
+        .find(|c| c.kind == ComponentKind::Nmos)
+        .unwrap()
+        .id;
+    switch.schematic.component_mut(fet).unwrap().model = "Power".into();
+    let netlist = generate_with(&switch.schematic, &switch.models);
+    let raw = run(&netlist.run_deck(".tran 1u 1m"));
+    let out = raw.real_series("v(out)").expect("v(out)");
+    let min = out.iter().copied().fold(f64::MAX, f64::min);
+    assert!(min < 0.1, "{min}");
 }

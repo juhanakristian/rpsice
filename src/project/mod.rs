@@ -2,7 +2,8 @@
 //!
 //! Projects are versioned JSON. The netlist is generated from the
 //! schematic, never stored. Version 2 adds net labels and analysis
-//! settings; version 1 files still load with defaults for both.
+//! settings; version 1 files still load with defaults for both. Custom
+//! models are only written when a project has some.
 
 use std::path::Path;
 
@@ -10,6 +11,7 @@ use anyhow::Context as _;
 use serde::{Deserialize, Serialize};
 
 use crate::analysis::Analyses;
+use crate::models::ModelStore;
 use crate::schematic::Schematic;
 
 pub mod settings;
@@ -25,13 +27,17 @@ struct ProjectFile {
     schematic: Schematic,
     #[serde(default)]
     analyses: Analyses,
+    #[serde(default, skip_serializing_if = "ModelStore::is_empty")]
+    models: ModelStore,
 }
 
-/// A saved project: the drawing plus its analysis configuration.
+/// A saved project: the drawing, its analysis configuration and its own
+/// device models.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Project {
     pub schematic: Schematic,
     pub analyses: Analyses,
+    pub models: ModelStore,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +57,7 @@ pub fn to_json(project: &Project) -> String {
         format_version: CURRENT_FORMAT_VERSION,
         schematic: project.schematic.clone(),
         analyses: project.analyses.clone(),
+        models: project.models.clone(),
     };
     serde_json::to_string_pretty(&file).expect("project serializes")
 }
@@ -66,6 +73,7 @@ pub fn from_json(text: &str) -> Result<Project, ProjectError> {
     Ok(Project {
         schematic: file.schematic,
         analyses: file.analyses,
+        models: file.models,
     })
 }
 
@@ -137,7 +145,25 @@ mod tests {
                 },
                 ..Default::default()
             },
+            ..Default::default()
         }
+    }
+
+    #[test]
+    fn custom_models_round_trip() {
+        let mut project = sample();
+        assert!(!to_json(&project).contains("models"));
+        project
+            .models
+            .save(None, ".model Red D(IS=1e-20\n+ N=1.8)")
+            .unwrap();
+        let restored = from_json(&to_json(&project)).unwrap();
+        assert_eq!(restored, project);
+        assert!(Baseline::new(sample()).is_dirty(&project));
+
+        let broken = to_json(&project).replace("N=1.8)", "N=1.8");
+        let error = from_json(&broken).unwrap_err().to_string();
+        assert!(error.contains("model 'Red'"), "{error}");
     }
 
     #[test]

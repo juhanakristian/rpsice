@@ -1,12 +1,14 @@
 use std::path::PathBuf;
 
 use rspice::analysis::{self, Analyses, AnalysisKind, SweepType};
-use rspice::netlist::{Validation, generate};
+use rspice::models::ModelStore;
+use rspice::netlist::{Validation, generate_with};
 use rspice::project::{Baseline, Project, Settings};
 use rspice::sim::{RawFile, SimHandle, SimStatus};
 
 use crate::editor::{Editor, OpAnnotations};
 use crate::format;
+use crate::models_window::ModelsWindow;
 
 const ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(235, 90, 90);
 
@@ -103,6 +105,9 @@ pub struct RspiceApp {
     settings: Settings,
     settings_open: bool,
     analyses: Analyses,
+    /// The project's own device models, next to the bundled ones.
+    models: ModelStore,
+    models_window: ModelsWindow,
     simulate_open: bool,
     project_path: Option<PathBuf>,
     baseline: Baseline,
@@ -127,6 +132,8 @@ impl Default for RspiceApp {
             settings: Settings::load(),
             settings_open: false,
             analyses: Analyses::default(),
+            models: ModelStore::default(),
+            models_window: ModelsWindow::default(),
             simulate_open: false,
             project_path: None,
             baseline: Baseline::new(Project::default()),
@@ -147,10 +154,17 @@ impl RspiceApp {
         }
     }
 
+    /// Switch to another project's models, dropping any unsaved draft.
+    fn set_models(&mut self, models: ModelStore) {
+        self.models = models;
+        self.models_window = ModelsWindow::default();
+    }
+
     fn current_project(&self) -> Project {
         Project {
             schematic: self.editor.schematic.clone(),
             analyses: self.analyses.clone(),
+            models: self.models.clone(),
         }
     }
 
@@ -273,7 +287,7 @@ impl RspiceApp {
         if self.runs.iter().any(|tab| tab.sim.is_running()) {
             return;
         }
-        let netlist = generate(&self.editor.schematic);
+        let netlist = generate_with(&self.editor.schematic, &self.models);
         if netlist.validation.has_errors() {
             self.note("run blocked: fix the netlist errors listed in the console");
             return;
@@ -323,6 +337,7 @@ impl RspiceApp {
                 self.active_run = None;
                 self.project_path = None;
                 self.analyses = project.analyses;
+                self.set_models(project.models);
                 self.analyses.ac.enabled |= example.ac;
                 self.op_overlay = None;
                 self.baseline.update(self.current_project());
@@ -341,6 +356,7 @@ impl RspiceApp {
     fn new_project(&mut self) {
         self.cancel_runs();
         self.editor = Editor::default();
+        self.set_models(ModelStore::default());
         self.project_path = None;
         self.runs.clear();
         self.active_run = None;
@@ -359,6 +375,7 @@ impl RspiceApp {
             Ok(project) => {
                 self.cancel_runs();
                 self.analyses = project.analyses;
+                self.set_models(project.models);
                 self.editor.replace_schematic(project.schematic);
                 self.note(format!("opened {}", path.display()));
                 self.project_path = Some(path);
@@ -381,7 +398,7 @@ impl RspiceApp {
 
     /// Write the preview deck (circuit + enabled analyses) to a `.cir` file.
     fn export_netlist(&mut self) {
-        let text = generate(&self.editor.schematic)
+        let text = generate_with(&self.editor.schematic, &self.models)
             .with_analyses(&self.analyses)
             .text;
         let Some(path) = rfd::FileDialog::new()
@@ -569,7 +586,7 @@ impl eframe::App for RspiceApp {
         self.poll_runs();
         self.sync_op_annotations();
 
-        let netlist = generate(&self.editor.schematic);
+        let netlist = generate_with(&self.editor.schematic, &self.models);
         let preview = netlist.clone().with_analyses(&self.analyses);
         let analysis_errors = analysis::validate(&self.editor.schematic, &self.analyses);
         let running = self.runs.iter().any(|tab| tab.sim.is_running());
@@ -645,6 +662,10 @@ impl eframe::App for RspiceApp {
                 });
                 ui.menu_button("View", |ui| {
                     ui.checkbox(&mut self.show_op, "Show operating point");
+                    if ui.button("Models…").clicked() {
+                        self.models_window.open(None, &self.models);
+                        ui.close();
+                    }
                 });
                 ui.menu_button("Simulate", |ui| {
                     if ui.button("Configure analyses…").clicked() {
@@ -760,8 +781,13 @@ impl eframe::App for RspiceApp {
 
         // --- Central schematic canvas ---
         egui::CentralPanel::default().show(ui, |ui| {
-            self.editor.ui(ui);
+            self.editor.ui(ui, &self.models);
         });
+        if let Some(name) = self.editor.take_models_request() {
+            self.models_window.open(Some(&name), &self.models);
+        }
+        self.models_window
+            .show(&ctx, &mut self.models, &self.editor.schematic);
 
         // --- About dialog ---
         if self.about_open {
@@ -1170,6 +1196,7 @@ mod tests {
             .schematic
             .add_component(ComponentKind::Resistor, (0, 0));
         app.analyses.ac.enabled = true;
+        app.models.save(None, ".model Mine D(IS=1n)").unwrap();
         assert!(app.is_dirty());
 
         app.new_project();
@@ -1226,7 +1253,7 @@ mod export_tests {
     #[test]
     fn export_text_matches_the_preview_deck() {
         let app = RspiceApp::default();
-        let preview = generate(&app.editor.schematic)
+        let preview = generate_with(&app.editor.schematic, &app.models)
             .with_analyses(&app.analyses)
             .text;
         // The export path writes exactly this text.
@@ -1238,6 +1265,7 @@ mod export_tests {
 #[cfg(test)]
 mod cursor_tests {
     use super::*;
+    use rspice::schematic::ComponentKind;
 
     #[test]
     fn examples_load_clean_with_their_own_analyses() {
@@ -1296,6 +1324,8 @@ mod cursor_tests {
                 picked_up: true,
             });
             app.active_run = Some(0);
+            app.models.save(None, ".model Mine D(IS=1n)").unwrap();
+            app.models_window.open(Some("Mine"), &app.models);
 
             let ctx = egui::Context::default();
             ctx.options_mut(|o| o.warn_on_id_clash = true);
@@ -1312,9 +1342,50 @@ mod cursor_tests {
                 output.textures_delta.clear(); // nothing uploads them here
                 let painted = format!("{:?}", output.shapes);
                 assert!(painted.contains("Netlist preview"));
+                assert!(painted.contains("This project"));
                 assert!(!painted.contains("First use of"), "{}", kind.title());
             }
         }
+    }
+
+    /// Enter in the model card adds a line; it must not confirm the part
+    /// dialog that may be open next to it.
+    #[test]
+    fn enter_in_the_card_editor_keeps_the_part_dialog_open() {
+        let run = |focus_card: bool| {
+            let mut app = RspiceApp::default();
+            let id = app
+                .editor
+                .schematic
+                .add_component(ComponentKind::Diode, (0, 0));
+            app.models.save(None, ".model Mine D(IS=1n)").unwrap();
+            app.models_window.open(Some("Mine"), &app.models);
+            app.editor.open_dialog_for_test(id);
+
+            let ctx = egui::Context::default();
+            let mut frame = eframe::Frame::_new_kittest();
+            for step in 0..4 {
+                let mut input = egui::RawInput::default();
+                if step == 3 {
+                    input.events.push(egui::Event::Key {
+                        key: egui::Key::Enter,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                let mut output = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+                output.textures_delta.clear();
+                if focus_card {
+                    let card = crate::models_window::card_editor_id();
+                    ctx.memory_mut(|m| m.request_focus(card));
+                }
+            }
+            app.editor.dialog_is_open()
+        };
+        assert!(run(true));
+        assert!(!run(false), "Enter still confirms the dialog otherwise");
     }
 
     #[test]
