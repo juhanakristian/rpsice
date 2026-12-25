@@ -30,8 +30,8 @@ cargo run --release
 
 ## Quick tour
 
-1. **Draw** — pick `R`, `C`, `L`, `V`, `I` or `GND` in the toolbar and click
-   the canvas to place parts. `R` rotates before placement; click a placed
+1. **Draw** — pick a part in the toolbar (hover an icon for its name) and
+   click the canvas to place it. `R` rotates before placement; click a placed
    part and press `R` to rotate it.
 2. **Wire** — press `W` (or the Wire button) and click grid points to route
    Manhattan wires. `Esc` ends a chain, `Esc` again leaves wire mode. Wires
@@ -61,9 +61,13 @@ cargo run --release
 8. **Navigate** — middle- or right-drag pans, the wheel zooms around the
    cursor, and **Reset view** restores the default view.
 
-**File → Examples** loads a voltage divider, an RC low-pass filter, or an RLC
-resonator, each ready to run (AC is preset for the RC and RLC examples, and
-the nets are labelled `in`/`out` or `drive`/`out`).
+**File → Examples** loads a voltage divider, an RC low-pass filter, an RLC
+resonator, or a bridge rectifier, each ready to run (AC is preset for the RC
+and RLC examples, and the nets are labelled `in`/`out` or `drive`/`out`).
+
+The bridge rectifier turns a 10 V, 50 Hz sine into smoothed DC with four
+1N4007 diodes: run it and tick `v(out)` to see the capacitor hold the output
+near 8 V with a 100 Hz ripple. Remove `C1` to see the bare full-wave shape.
 
 ## Acceptance walkthrough
 

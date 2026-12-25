@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use egui::{Color32, Key, Painter, PointerButton, Pos2, Rect, Sense, Stroke, Vec2};
+use rspice::models;
 use rspice::schematic::labels;
 use rspice::schematic::nets::{Net, NetMap, compute_nets, net_names, net_point};
 use rspice::schematic::{
@@ -19,6 +20,8 @@ use rspice::sim::RawFile;
 
 /// Screen pixels per grid cell at zoom 1.0.
 const GRID_PX: f32 = 10.0;
+/// Side length of a square toolbar button.
+const TOOL_BUTTON_PX: f32 = 30.0;
 const MIN_ZOOM: f32 = 0.2;
 const MAX_ZOOM: f32 = 12.0;
 /// Maximum snapshot depth for undo.
@@ -73,6 +76,13 @@ enum SourceKind {
     Pulse,
 }
 
+/// Model and instance parameters of a diode.
+struct DeviceEdit {
+    kind: ComponentKind,
+    model: String,
+    area: String,
+}
+
 /// Waveform editor state; keeps all three parameter sets so switching the
 /// radio button does not discard what was typed.
 struct SourceEdit {
@@ -117,6 +127,7 @@ struct EditDialog {
     value: String,
     show_value: bool,
     source: Option<SourceEdit>,
+    device: Option<DeviceEdit>,
     first_frame: bool,
 }
 
@@ -205,7 +216,7 @@ impl Editor {
         ui.horizontal(|ui| {
             let tool = match self.tool {
                 Tool::Select => "Select".to_string(),
-                Tool::Place(kind) => format!("Place {}", kind.prefix()),
+                Tool::Place(kind) => format!("Place {}", kind.name()),
                 Tool::Wire => "Wire".to_string(),
                 Tool::Label => "Label".to_string(),
             };
@@ -295,31 +306,14 @@ impl Editor {
 
     fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.selectable_label(self.tool == Tool::Select, "Select")
-                .clicked()
-                .then(|| self.tool = Tool::Select);
+            self.tool_button(ui, Tool::Select, "Select (V)");
             ui.separator();
             for kind in ComponentKind::ALL {
-                if ui
-                    .selectable_label(self.tool == Tool::Place(kind), kind.prefix())
-                    .clicked()
-                {
-                    self.tool = Tool::Place(kind);
-                }
+                self.tool_button(ui, Tool::Place(kind), kind.name());
             }
             ui.separator();
-            if ui
-                .selectable_label(self.tool == Tool::Wire, "Wire")
-                .clicked()
-            {
-                self.tool = Tool::Wire;
-            }
-            if ui
-                .selectable_label(self.tool == Tool::Label, "Label")
-                .clicked()
-            {
-                self.tool = Tool::Label;
-            }
+            self.tool_button(ui, Tool::Wire, "Wire (W)");
+            self.tool_button(ui, Tool::Label, "Net label (L)");
             ui.separator();
             let hint = match self.tool {
                 Tool::Select => {
@@ -329,15 +323,45 @@ impl Editor {
                 Tool::Wire => "click: vertex · double-click: end · Esc: cancel",
                 Tool::Label => "click a wire/pin to name it · dbl-click a label to rename",
             };
-            ui.label(hint);
+            // Right side first, so a long hint truncates instead of pushing the
+            // view controls out of the panel.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui.button("Reset view").clicked() {
                     self.pan = Vec2::ZERO;
                     self.zoom = 1.0;
                 }
                 ui.label(format!("{:.0}%", self.zoom * 100.0));
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(egui::Label::new(hint).truncate());
+                });
             });
         });
+    }
+
+    /// Icon button that activates `tool`; `name` is its tooltip and
+    /// accessibility label.
+    fn tool_button(&mut self, ui: &mut egui::Ui, tool: Tool, name: &str) {
+        let selected = self.tool == tool;
+        let (rect, response) = ui.allocate_exact_size(Vec2::splat(TOOL_BUTTON_PX), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::WidgetType::Button, ui.is_enabled(), selected, name)
+        });
+        if ui.is_rect_visible(rect) {
+            let visuals = ui.style().interact_selectable(&response, selected);
+            if selected || response.hovered() || response.has_focus() {
+                ui.painter().rect(
+                    rect,
+                    visuals.corner_radius,
+                    visuals.weak_bg_fill,
+                    visuals.bg_stroke,
+                    egui::StrokeKind::Inside,
+                );
+            }
+            draw_tool_icon(ui.painter(), rect.shrink(3.0), tool, visuals.text_color());
+        }
+        if response.on_hover_text(name).clicked() {
+            self.tool = tool;
+        }
     }
 
     fn canvas(&mut self, ui: &mut egui::Ui) {
@@ -756,6 +780,11 @@ impl Editor {
                     value: c.value.clone(),
                     show_value: c.kind.has_value(),
                     source: c.kind.is_source().then(|| SourceEdit::from_component(c)),
+                    device: (c.kind == ComponentKind::Diode).then(|| DeviceEdit {
+                        kind: c.kind,
+                        model: c.model.clone(),
+                        area: c.area.clone(),
+                    }),
                     first_frame: true,
                 });
             } else if let Some(id) = self.label_at(world, 0.8)
@@ -839,16 +868,8 @@ impl Editor {
         if let Tool::Place(kind) = self.tool
             && let Some(g) = self.hover
         {
-            let ghost = Component {
-                id: u64::MAX,
-                kind,
-                designator: kind.prefix().to_string(),
-                value: kind.default_value().to_string(),
-                waveform: None,
-                ac_amplitude: "1".to_string(),
-                pos: g,
-                rotation: self.place_rotation,
-            };
+            let mut ghost = Component::new(u64::MAX, kind, kind.prefix(), g);
+            ghost.rotation = self.place_rotation;
             let color = ui.visuals().text_color().gamma_multiply(0.45);
             self.draw_component(&painter, rect, &ghost, color, true);
         }
@@ -1144,6 +1165,7 @@ impl Editor {
             value,
             show_value,
             source,
+            device,
             first_frame,
             ..
         } = dlg;
@@ -1209,6 +1231,30 @@ impl Editor {
                         }
                     }
                 }
+                if let Some(dev) = device {
+                    ui.horizontal(|ui| {
+                        ui.label("Model");
+                        let selected = if dev.model.is_empty() {
+                            "(none)"
+                        } else {
+                            &dev.model
+                        };
+                        egui::ComboBox::from_id_salt("device_model")
+                            .selected_text(selected.to_string())
+                            .show_ui(ui, |ui| {
+                                for m in models::builtins() {
+                                    if m.kind.accepts(dev.kind) {
+                                        ui.selectable_value(
+                                            &mut dev.model,
+                                            m.name.clone(),
+                                            &m.name,
+                                        );
+                                    }
+                                }
+                            });
+                    });
+                    param_row(ui, "Area", &mut dev.area);
+                }
                 *first_frame = false;
                 ui.horizontal(|ui| {
                     if ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter)) {
@@ -1253,10 +1299,16 @@ impl Editor {
             ),
             None => (current.waveform.clone(), current.ac_amplitude.clone()),
         };
+        let (model, area) = match &dlg.device {
+            Some(dev) => (dev.model.trim().to_string(), dev.area.trim().to_string()),
+            None => (current.model.clone(), current.area.clone()),
+        };
         if current.designator == designator
             && current.value == value
             && current.waveform == waveform
             && current.ac_amplitude == ac_amplitude
+            && current.model == model
+            && current.area == area
         {
             return;
         }
@@ -1266,6 +1318,8 @@ impl Editor {
             c.value = value;
             c.waveform = waveform;
             c.ac_amplitude = ac_amplitude;
+            c.model = model;
+            c.area = area;
         }
     }
 
@@ -1352,7 +1406,7 @@ impl Editor {
             );
         }
 
-        if !ghost && c.kind.has_value() {
+        if !ghost && c.kind != ComponentKind::Ground {
             let (min, max) = c.bounds();
             let font = egui::FontId::proportional(12.0);
             painter.text(
@@ -1362,13 +1416,20 @@ impl Editor {
                 font.clone(),
                 color,
             );
-            painter.text(
-                self.world_to_screen(rect, (min.0 as f32, max.1 as f32 + 0.3)),
-                egui::Align2::LEFT_TOP,
-                &c.value,
-                font,
-                color.gamma_multiply(0.8),
-            );
+            let caption = if c.kind.is_nonlinear() {
+                &c.model
+            } else {
+                &c.value
+            };
+            if !caption.is_empty() {
+                painter.text(
+                    self.world_to_screen(rect, (min.0 as f32, max.1 as f32 + 0.3)),
+                    egui::Align2::LEFT_TOP,
+                    caption,
+                    font,
+                    color.gamma_multiply(0.8),
+                );
+            }
         }
     }
 }
@@ -1412,6 +1473,57 @@ fn ui_weak_grid_color(_painter: &Painter) -> Color32 {
     Color32::from_gray(90).gamma_multiply(0.6)
 }
 
+/// Draw a toolbar icon fitted into the square `rect`. Component tools reuse
+/// the schematic symbols so the toolbar always matches the canvas.
+fn draw_tool_icon(painter: &Painter, rect: Rect, tool: Tool, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    // Position from fractions of the icon area.
+    let at = |x: f32, y: f32| rect.min + Vec2::new(x, y) * rect.size();
+    match tool {
+        Tool::Place(kind) => {
+            let (min, max) = kind.bounds();
+            let (w, h) = ((max.0 - min.0) as f32, (max.1 - min.1) as f32);
+            // Capped so the small ground symbol isn't blown up.
+            let scale = (rect.width() / w.max(h)).min(7.0);
+            let mid = Vec2::new((min.0 + max.0) as f32, (min.1 + max.1) as f32) / 2.0;
+            let to_screen = |x: f32, y: f32| rect.center() + (Vec2::new(x, y) - mid) * scale;
+            draw_symbol(painter, &to_screen, kind, color);
+        }
+        Tool::Select => {
+            // Mouse pointer.
+            let points = vec![
+                at(0.25, 0.08),
+                at(0.25, 0.78),
+                at(0.42, 0.63),
+                at(0.54, 0.92),
+                at(0.66, 0.87),
+                at(0.54, 0.58),
+                at(0.77, 0.58),
+            ];
+            painter.add(egui::Shape::closed_line(points, stroke));
+        }
+        Tool::Wire => {
+            // Manhattan route between two terminals.
+            let points = vec![at(0.12, 0.8), at(0.5, 0.8), at(0.5, 0.2), at(0.88, 0.2)];
+            painter.circle_filled(points[0], 2.5, color);
+            painter.circle_filled(points[3], 2.5, color);
+            painter.add(egui::Shape::line(points, stroke));
+        }
+        Tool::Label => {
+            // Tag with a hole at its pointed end.
+            let points = vec![
+                at(0.05, 0.5),
+                at(0.3, 0.24),
+                at(0.95, 0.24),
+                at(0.95, 0.76),
+                at(0.3, 0.76),
+            ];
+            painter.add(egui::Shape::closed_line(points, stroke));
+            painter.circle_filled(at(0.33, 0.5), 1.8, color);
+        }
+    }
+}
+
 /// Draw a component symbol centered on the origin; `to_screen` maps local
 /// (fractional grid) coordinates to screen positions.
 fn draw_symbol(
@@ -1430,6 +1542,20 @@ fn draw_symbol(
         let c = to_screen(center.0, center.1);
         let edge = to_screen(center.0 + r, center.1);
         painter.circle_stroke(c, c.distance(edge), stroke);
+    };
+    // Filled arrowhead of unit length; `dir` is a unit vector.
+    let arrow = |tip: (f32, f32), dir: (f32, f32)| {
+        let base = (tip.0 - dir.0, tip.1 - dir.1);
+        let side = (-dir.1 * 0.5, dir.0 * 0.5);
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                to_screen(tip.0, tip.1),
+                to_screen(base.0 + side.0, base.1 + side.1),
+                to_screen(base.0 - side.0, base.1 - side.1),
+            ],
+            color,
+            Stroke::NONE,
+        ));
     };
     match kind {
         ComponentKind::Resistor => {
@@ -1479,6 +1605,53 @@ fn draw_symbol(
             line((-1.0, 1.0), (1.0, 1.0));
             line((-0.6, 1.4), (0.6, 1.4));
             line((-0.25, 1.8), (0.25, 1.8));
+        }
+        ComponentKind::Diode => {
+            line((-3.0, 0.0), (-1.0, 0.0));
+            line((-1.0, -1.0), (-1.0, 1.0));
+            line((-1.0, -1.0), (1.0, 0.0));
+            line((-1.0, 1.0), (1.0, 0.0));
+            line((1.0, -1.0), (1.0, 1.0));
+            line((1.0, 0.0), (3.0, 0.0));
+        }
+        ComponentKind::Npn | ComponentKind::Pnp => {
+            circle((0.0, 0.0), 2.0);
+            line((-3.0, 0.0), (-1.5, 0.0));
+            line((-1.5, -1.2), (-1.5, 1.2));
+            // Collector (up) and emitter (down).
+            line((-1.5, -0.7), (0.0, -1.8));
+            line((0.0, -1.8), (0.0, -3.0));
+            line((-1.5, 0.7), (0.0, 1.8));
+            line((0.0, 1.8), (0.0, 3.0));
+            // Emitter arrow: out of the base for NPN, into it for PNP.
+            if kind == ComponentKind::Npn {
+                arrow((0.0, 1.8), (0.806, 0.591));
+            } else {
+                arrow((-1.5, 0.7), (-0.806, -0.591));
+            }
+        }
+        ComponentKind::Nmos | ComponentKind::Pmos => {
+            // Gate lead and plate.
+            line((-3.0, 0.0), (-2.0, 0.0));
+            line((-2.0, -1.5), (-2.0, 1.5));
+            // Channel segments.
+            line((-1.2, -1.5), (-1.2, -0.5));
+            line((-1.2, -0.3), (-1.2, 0.3));
+            line((-1.2, 0.5), (-1.2, 1.5));
+            // Drain (up) and source (down).
+            line((-1.2, -1.0), (0.0, -1.0));
+            line((0.0, -1.0), (0.0, -3.0));
+            line((-1.2, 1.0), (0.0, 1.0));
+            line((0.0, 1.0), (0.0, 3.0));
+            // Body tied to source.
+            line((-1.2, 0.0), (0.0, 0.0));
+            line((0.0, 0.0), (0.0, 1.0));
+            // Body arrow: towards the channel for N, away from it for P.
+            if kind == ComponentKind::Nmos {
+                arrow((-1.2, 0.0), (-1.0, 0.0));
+            } else {
+                arrow((0.0, 0.0), (1.0, 0.0));
+            }
         }
     }
 }
@@ -1577,6 +1750,7 @@ mod undo_tests {
             value: value.to_string(),
             show_value: true,
             source: None,
+            device: None,
             first_frame: false,
         };
 
@@ -1592,6 +1766,35 @@ mod undo_tests {
         assert_eq!(e.schematic.component(id).unwrap().value, "1k");
         e.redo();
         assert_eq!(e.schematic.component(id).unwrap().value, "2k");
+    }
+
+    #[test]
+    fn diode_model_edit_is_undoable() {
+        let mut e = Editor::default();
+        let id = e.schematic.add_component(ComponentKind::Diode, (0, 0));
+        assert_eq!(e.schematic.component(id).unwrap().model, "1N4148");
+        let dialog = |model: &str, area: &str| EditDialog {
+            id,
+            designator: "D1".to_string(),
+            value: String::new(),
+            show_value: false,
+            source: None,
+            device: Some(DeviceEdit {
+                kind: ComponentKind::Diode,
+                model: model.to_string(),
+                area: area.to_string(),
+            }),
+            first_frame: false,
+        };
+        e.apply_edit_dialog(dialog("1N4148", "1"));
+        assert!(!e.can_undo());
+
+        e.apply_edit_dialog(dialog("1N4007", " 2 "));
+        let c = e.schematic.component(id).unwrap();
+        assert_eq!((c.model.as_str(), c.area.as_str()), ("1N4007", "2"));
+        e.undo();
+        let c = e.schematic.component(id).unwrap();
+        assert_eq!((c.model.as_str(), c.area.as_str()), ("1N4148", "1"));
     }
 
     #[test]

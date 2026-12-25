@@ -8,9 +8,10 @@
 use std::collections::HashMap;
 
 use crate::analysis::Analyses;
+use crate::models::{self, DeviceModel};
 use crate::schematic::labels;
 use crate::schematic::nets::{compute_nets, net_names};
-use crate::schematic::{ComponentKind, Schematic};
+use crate::schematic::{Component, ComponentKind, Schematic};
 
 /// Problems found while generating the netlist.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -107,8 +108,35 @@ pub fn generate(s: &Schematic) -> Netlist {
     validation.warnings.extend(label_validation.warnings);
 
     let mut lines = vec!["* rspice netlist".to_string()];
+    // Referenced models in order of first use, each emitted once.
+    let mut used_models: Vec<&DeviceModel> = Vec::new();
     for c in s.components() {
         if c.kind == ComponentKind::Ground {
+            continue;
+        }
+        let nodes: Vec<&str> = (0..c.kind.pins().len())
+            .map(|i| pin_net.get(&(c.id, i)).copied().unwrap_or("?"))
+            .collect();
+        let nodes = nodes.join(" ");
+        if c.kind == ComponentKind::Diode {
+            if let Some(model) = resolve_model(c, &mut validation)
+                && !used_models.contains(&model)
+            {
+                used_models.push(model);
+            }
+            let area = c.area.trim();
+            if parse_value(area).is_none_or(|a| a <= 0.0) {
+                validation.errors.push(format!(
+                    "{}: invalid area '{area}': use a positive number",
+                    c.designator
+                ));
+            }
+            // ngspice rejects a positional area on diodes.
+            lines.push(format!(
+                "{} {nodes} {} area={area}",
+                c.designator,
+                c.model.trim()
+            ));
             continue;
         }
         let base_value = c.spice_value();
@@ -134,11 +162,9 @@ pub fn generate(s: &Schematic) -> Netlist {
             }
             value = format!("{base_value} AC {ac}");
         }
-        let nodes: Vec<&str> = (0..c.kind.pins().len())
-            .map(|i| pin_net.get(&(c.id, i)).copied().unwrap_or("?"))
-            .collect();
-        lines.push(format!("{} {} {}", c.designator, nodes.join(" "), value));
+        lines.push(format!("{} {nodes} {value}", c.designator));
     }
+    lines.extend(used_models.iter().map(|m| m.card.clone()));
     lines.push(".end".to_string());
 
     for &(cid, pidx, _) in &map.unconnected_pins {
@@ -155,6 +181,27 @@ pub fn generate(s: &Schematic) -> Netlist {
         text: lines.join("\n") + "\n",
         validation,
     }
+}
+
+/// Find the model a device refers to, reporting a missing, unknown or
+/// incompatible one.
+fn resolve_model(c: &Component, validation: &mut Validation) -> Option<&'static DeviceModel> {
+    let name = c.model.trim();
+    let error = if name.is_empty() {
+        format!("{}: no model selected", c.designator)
+    } else {
+        match models::builtin(name) {
+            Some(model) if model.kind.accepts(c.kind) => return Some(model),
+            Some(model) => format!(
+                "{}: model '{name}' is for a different device type ({})",
+                c.designator,
+                model.kind.label()
+            ),
+            None => format!("{}: unknown model '{name}'", c.designator),
+        }
+    };
+    validation.errors.push(error);
+    None
 }
 
 /// Parse a SPICE numeric value with an optional engineering suffix
@@ -491,6 +538,59 @@ mod tests {
             "{text}"
         );
         assert_eq!(s.component(c1).unwrap().value, "1u");
+    }
+
+    /// V1 — D1 — D2 to ground, both diodes using the default model.
+    fn diode_chain() -> (Schematic, u64, u64) {
+        let mut s = Schematic::new();
+        s.add_component(ComponentKind::VoltageSource, (0, 0)); // (0,-3) (0,3)
+        let d1 = s.add_component(ComponentKind::Diode, (3, -3)); // (0,-3) (6,-3)
+        let d2 = s.add_component(ComponentKind::Diode, (9, -3)); // (6,-3) (12,-3)
+        s.add_component(ComponentKind::Ground, (0, 3));
+        s.add_component(ComponentKind::Ground, (12, -3));
+        (s, d1, d2)
+    }
+
+    #[test]
+    fn diodes_emit_model_cards_once_before_the_analysis() {
+        let (mut s, _, d2) = diode_chain();
+        s.component_mut(d2).unwrap().area = "2".into();
+        s.component_mut(d2).unwrap().model = "1n4148".into();
+        let netlist = generate(&s);
+        assert_eq!(netlist.validation, Validation::default());
+        let card = &models::builtin("1N4148").unwrap().card;
+        let circuit = format!(
+            "* rspice netlist\n\
+             V1 net0 0 1 AC 1\n\
+             D1 net0 net1 1N4148 area=1\n\
+             D2 net1 0 1n4148 area=2\n\
+             {card}\n"
+        );
+        assert_eq!(netlist.text, format!("{circuit}.end\n"));
+        assert!(
+            netlist
+                .run_deck(".op")
+                .starts_with(&format!("{circuit}.op\n"))
+        );
+    }
+
+    #[test]
+    fn diode_model_and_area_problems_are_errors() {
+        let (mut s, d1, _) = diode_chain();
+        for (model, area, expected) in [
+            ("", "1", "D1: no model selected"),
+            ("NOPE", "1", "D1: unknown model 'NOPE'"),
+            ("2N3904", "1", "D1: model '2N3904' is for a different"),
+            ("1N4148", "0", "D1: invalid area '0'"),
+            ("1N4148", "big", "D1: invalid area 'big'"),
+        ] {
+            let d = s.component_mut(d1).unwrap();
+            d.model = model.into();
+            d.area = area.into();
+            let errors = generate(&s).validation.errors;
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].starts_with(expected), "{errors:?}");
+        }
     }
 
     #[test]

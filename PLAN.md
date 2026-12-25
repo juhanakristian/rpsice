@@ -1,53 +1,59 @@
 # rspice — Plan
 
-Current release line: **v0.2 — Labels & measurement**. v0.1 (linear circuits:
-draw → simulate → plot) shipped and is tagged `v0.1.0`.
+Current release line: **v0.3 — Non-linear circuits**. v0.1 (linear circuits)
+and v0.2 (labels & measurement) shipped and are tagged `v0.1.0` / `v0.2.0`.
 
 Circuit design and simulation GUI written in Rust with egui. Simulation is
 performed by an external ngspice binary.
 
-## Vision / definition of done (v0.2)
+## Vision / definition of done (v0.3)
 
-v0.1 made the loop work. v0.2 makes the results **nameable and measurable**:
-users can name nets, measure waveforms with cursors, read operating points on
-the canvas, edit wires in place, export the generated deck, and get warned
-before losing unsaved work.
+v0.2 made linear results nameable and measurable. v0.3 adds the parts that
+make analog electronics interesting: **diodes, NPN/PNP BJTs and N/P
+enhancement MOSFETs**, backed by a model system that beginners can use out of
+the box and experienced users can extend.
 
-**Acceptance test for v0.2:** load the RC low-pass example (nets labelled
-`in`/`out`), run TRAN + AC, see `v(out)` plotted, measure the corner with
-cursors, toggle OP annotations after an OP run, drag a wire endpoint, export
-the netlist to `.cir`, then trigger the unsaved-changes prompt, save, reopen,
-and re-run with labels and analyses restored.
+**Acceptance test for v0.3:** load the bundled half-wave rectifier, run TRAN
+and see the filtered output; load the common-emitter amplifier, run OP and AC
+and see midband gain; load the N-MOSFET switch, pulse the gate and see it
+switch; open **View → Models**, duplicate a built-in card, edit it and use it
+on a device; add an `.options` directive, save the project, reopen it, and
+rerun with models and directives restored.
 
 ## Key architectural decisions
 
 | Decision | Choice | Rationale |
 |---|---|---|
-| ngspice coupling | Subprocess, batch mode (`ngspice -b`), ASCII rawfile | No FFI/unsafe, works with stock installs, testable without a GUI |
-| Output format | ASCII rawfile via `set filetype=ascii` in `.control` | Human-readable, golden-file tests |
+| ngspice coupling | Subprocess, batch mode, ASCII rawfile | No FFI/unsafe, stock installs, testable headless |
 | Runs | One ngspice process per enabled analysis | 1:1 run → rawfile → tab; parallel |
-| GUI | `eframe` / `egui_plot` | Standard egui stack, desktop only |
-| Persistence | Versioned JSON; netlist is generated, never stored | Human-editable projects |
-| Net labels | First-class entities anchored to grid points; same name merges nets, case-insensitive | SPICE-like global node names; avoids long return wires |
-| Auto net names | `net0…`, `0` for ground; labels win; auto names skip reserved/label names | Stable, collision-free netlists |
-| Project format | **Version 2** (labels + analyses); v1 files load with no labels, v2 written | Labels are additive; migration stays one serde default |
-| Dirty tracking | Compare schematic + analyses against the last saved/loaded snapshot | Undoing back to the saved state is clean; no false dirty |
-| Undo/redo | Snapshot-based | Schematics are tiny |
-| Measurement | Plot cursors + OP values annotated on the canvas | Answers “what is this value?” at the point of interest |
+| Non-linear devices | Diode, NPN/PNP BJT, N/P enhancement MOSFET | Shared named-pin/model infrastructure; MOSFET variants cost little once it exists |
+| MOSFET terminals | 3-pin D/G/S with bulk tied to source in the netlist | Discrete board-level parts; 4-pin/IC variants are a non-goal |
+| Models | Bundled read-only library + **project-embedded custom cards**, resolved by name | Working parts out of the box; custom work is portable; future model fixes propagate |
+| Model cards | One entry per model; first line `.model <name> <type>(…)`, `+` continuations allowed | Supports long VDMOS-style cards without type-specific forms |
+| Instance parameters | Area for D/Q; W/L/M for MOSFETs | Covers the useful cases, keeps netlist generation predictable |
+| Model edits | Project-level and dirty-tracked; **not** part of schematic undo | Text editors keep their own undo; mixing model histories into snapshots is overkill |
+| Netlist | Referenced `.model` cards, then extra directives, then analyses | Clean decks; unused cards cannot break a run |
+| Project format | **Version 3** (custom models + directives + device fields); v2 loads with empty models | Same additive migration path as v2 |
+| Convergence | Surface ngspice diagnostics; “Extra SPICE directives” escape hatch | Covers `.options`/`.nodeset`/`.ic` without a solver-options rabbit hole |
+| Palette | Flat wrapping toolbar, separate polarity buttons | One-click placement; kind/symbol/model filter stay consistent |
+| Pin labels | Shown on hover/selection (`A/K`, `C/B/E`, `D/G/S`) | Teaching aid without permanent clutter |
+| OP overlay | Node voltages + source currents only (unchanged) | Device-current annotations are a stretch item |
 
 ## Scope
 
-**In for v0.2:** net labels (place/edit/move/delete, merging, validation);
-wire endpoint dragging and whole-segment translation; netlist export to
-`.cir`; plot A/B cursors with a value/Δ table (AC on the log-frequency axis);
-OP node-voltage and source-current annotations on the schematic; analyses
-persisted in project files; unsaved-changes guard on New/Open/example/Quit;
-examples relabelled (`in`/`out`).
+**In for v0.3:** diode, NPN/PNP, N/P-MOSFET components with symbols, named
+pins and rotation; bundled model library (1N4148, 1N4007, 2N3904, 2N3906,
+2N7000, IRF540); custom model cards with a Models window (add/edit/delete,
+duplicate-to-custom, validation); device dialogs with model selection and
+instance parameters; `.model` and extra-directive emission; pre-run validation
+for models/params; project format 3; three non-linear examples; ngspice
+integration tests.
 
-**Explicit non-goals for v0.2:** semiconductor devices, `.model`/`.lib`
-management, subcircuits/hierarchy, `.step` sweeps, digital/mixed-signal,
-vertex insertion or full wire reshaping, libngspice embedding, prebuilt
-binaries or installers, CI, web build.
+**Explicit non-goals for v0.3:** 4-terminal MOSFETs/IC-style bulk, JFETs,
+LEDs/Zeners/Schottky as first-class parts (usable via custom diode cards),
+op-amps, `.lib`/`.include` import, subcircuits/hierarchy, `.step` sweeps,
+digital/mixed-signal, automatic convergence ladders, device-current OP
+annotations, prebuilt binaries/installers/CI, web build.
 
 ## Module layout
 
@@ -55,65 +61,73 @@ GUI-free library (`src/lib.rs`) plus the egui binary.
 
 ```
 Library (rspice::):
-  schematic/     components, wires, labels, connectivity, validation model
-  netlist/       schematic → SPICE deck, validation, value parsing
+  schematic/     components (linear + non-linear), wires, labels, connectivity
+  models/        model kinds, card parser, bundled library, model store
+  netlist/       schematic + models + directives → SPICE deck, validation
   analysis.rs    analysis settings and .op/.dc/.ac/.tran lines
   sim/           ngspice runner and ASCII rawfile parser
-  project/       versioned JSON projects (v2) and app settings
+  project/       versioned JSON projects (v3) and app settings
 
 Binary (src/main.rs):
-  app.rs         panels, menus, dialogs, results tabs, dirty guard, export
-  editor.rs      canvas, tools, symbol drawing, undo, wire drag, labels UI
+  app.rs         panels, menus, dialogs, results tabs, cursors, models window
+  editor.rs      canvas, tools, symbols, labels, undo, OP overlay
+  format.rs      engineering-number formatting
 ```
 
 ## Milestones
 
-1. **M1 — Label spine (M):** label entities, connectivity merging, naming
-   rules, validation, netlist integration. No UI beyond rendering yet.
-2. **M2 — Editing & persistence (M):** label tool/editing, wire dragging,
-   project format 2 (labels + analyses), dirty baseline and prompts.
-3. **M3 — Measurement (M):** netlist export, plot cursors with readout,
-   OP annotations on the canvas.
-4. **M4 — Release (S):** relabelled examples, README/CHANGELOG, version bump,
-   acceptance run, tag.
+1. **M1 — Device spine (L):** non-linear kinds, pins/pin names, symbols and
+   palette; model card type/parser and the bundled library.
+2. **M2 — Models & netlists (L):** model store + validation, device/model
+   netlist emission, Models window, device edit dialog.
+3. **M3 — Persistence & runs (M):** project format 3, extra-directive UI and
+   deck integration, non-linear example projects.
+4. **M4 — Verification & release (S–M):** ngspice tests for every built-in
+   card and the three acceptance circuits; docs, version bump, tag.
 
 ## Testing strategy
 
-- **Unit:** label naming/merge/conflict/ground/detached rules; netlist golden
-  files with labels; project v1→v2 load and v2 round trip; dirty detection;
-  cursor sampling/delta; OP value formatting and net mapping; wire drag.
-- **Integration (real ngspice, skipped when absent):** labelled RC example
-  produces `v(out)` in TRAN and AC rawfiles; examples still simulate; export
-  deck is byte-identical to the preview.
-- **Manual:** v0.2 acceptance walkthrough in the README.
+- **Unit:** model-card parsing (types, continuations, malformed), name/type
+  resolution and collisions, device reference/type/parameter validation,
+  golden netlists for D/Q/M (including MOS bulk = source and W/L/M), project
+  v3 round trip and v2 migration, directive ordering.
+- **Integration (real ngspice, skipped when absent):** every bundled model
+  card simulates; rectifier TRAN output charges; common-emitter OP + AC shows
+  midband gain; MOSFET switch toggles; custom model survives save/reload.
+- **Manual:** the v0.3 acceptance walkthrough in the README.
 
 ## Risks & mitigations
 
-- **Surprising label merges** → case-insensitive matching, reserved names, and
-  a console warning listing disjoint groups that were joined.
-- **Detached labels after wire edits** → labels stay at their point, validation
-  warns, and they reattach when a wire/pin returns.
-- **Stale OP annotations** → cleared on any schematic or analysis change and
-  on runs that do not include OP.
-- **Dirty-guard blocking quit** → modal with Save/Discard/Cancel; the close
-  request is deferred, never dropped.
-- **Format v2 drift** → v1 import covered by tests; future breaking changes may
-  reject old versions instead of migrating.
+- **Shipped cards are subtly invalid** → one ngspice integration test per
+  built-in card, run in CI-less local `cargo test`.
+- **Type/name resolution mistakes** → validation errors name the device and
+  the model; custom names cannot shadow built-ins.
+- **MOS pin/parameter confusion** → documented pin order, pin letters on
+  hover, golden netlists, level-1 cards with W/L ratio defaults.
+- **Convergence failures** → readable ngspice diagnostics plus the extra
+  directives escape hatch.
+- **Project drift** → v3 round-trip and v2 migration tests; built-ins stored
+  by name only.
+- **Scope creep** → non-goal list above; device-current annotations and
+  `.lib` import wait.
 
 ## Tickets
 
-Broken down into tracer-bullet tickets under `.scratch/v0-2/issues/`
+Broken down into tracer-bullet tickets under `.scratch/v0-3/issues/`
 (local-file tracker). Edges:
 
 ```
-01 labels model/connectivity
-02 label tool/canvas            ← 01
-03 netlist auto-names/examples  ← 01
-04 wire drag                    ← —
-05 project v2 + dirty baseline  ← 01
-06 dirty guard prompts          ← 05
-07 export netlist               ← —
-08 plot cursors                 ← —
-09 OP annotations               ← —
-10 docs/release                 ← 02,03,04,05,06,07,08,09
+01 non-linear kinds/pins        ← —
+02 symbols/palette              ← 01
+03 model card type/parser       ← —
+04 bundled model library        ← 03
+05 model store/validation       ← 03,04
+06 device/model netlist         ← 01,03,04
+07 Models window                ← 03,05
+08 device edit dialog           ← 01,05,07
+09 project format 3             ← 01,03
+10 extra directives             ← 06,09
+11 non-linear examples          ← 02,06,08,09
+12 ngspice integration tests    ← 04,08,11
+13 docs/release                 ← 02,05,06,07,08,09,10,11,12
 ```

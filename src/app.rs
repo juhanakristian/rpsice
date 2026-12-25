@@ -50,6 +50,11 @@ const EXAMPLES: &[Example] = &[
         json: include_str!("../examples/rlc_resonator.json"),
         ac: true,
     },
+    Example {
+        name: "Bridge rectifier",
+        json: include_str!("../examples/bridge_rectifier.json"),
+        ac: false,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -307,8 +312,8 @@ impl RspiceApp {
                 self.runs.clear();
                 self.active_run = None;
                 self.project_path = None;
-                self.analyses = Analyses::default();
-                self.analyses.ac.enabled = example.ac;
+                self.analyses = project.analyses;
+                self.analyses.ac.enabled |= example.ac;
                 self.op_overlay = None;
                 self.baseline.update(self.current_project());
                 self.note(format!("loaded example: {}", example.name));
@@ -1201,6 +1206,27 @@ mod export_tests {
 #[cfg(test)]
 mod cursor_tests {
     use super::*;
+
+    #[test]
+    fn examples_load_clean_with_their_own_analyses() {
+        for example in EXAMPLES {
+            let mut app = RspiceApp::default();
+            app.load_example(example);
+            assert!(!app.is_dirty(), "{}", example.name);
+            assert!(
+                !app.editor.schematic.components().is_empty(),
+                "{}",
+                example.name
+            );
+            assert_eq!(app.analyses.ac.enabled, example.ac, "{}", example.name);
+            let stop = if example.name == "Bridge rectifier" {
+                "60m"
+            } else {
+                "10m"
+            };
+            assert_eq!(app.analyses.tran.stop, stop, "{}", example.name);
+        }
+    }
 
     #[test]
     fn nearest_sample_finds_the_closest_index() {

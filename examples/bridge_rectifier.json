@@ -1,0 +1,130 @@
+{
+  "format_version": 2,
+  "schematic": {
+    "components": [
+      {
+        "id": 0,
+        "kind": "VoltageSource",
+        "designator": "V1",
+        "value": "0",
+        "waveform": {
+          "Sin": {
+            "offset": "0",
+            "amplitude": "10",
+            "freq": "50",
+            "delay": "0",
+            "theta": "0"
+          }
+        },
+        "ac_amplitude": "1",
+        "pos": [33, 21],
+        "rotation": "R270"
+      },
+      {
+        "id": 1,
+        "kind": "Diode",
+        "designator": "D1",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "model": "1N4007",
+        "area": "1",
+        "pos": [26, 13],
+        "rotation": "R270"
+      },
+      {
+        "id": 2,
+        "kind": "Diode",
+        "designator": "D2",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "model": "1N4007",
+        "area": "1",
+        "pos": [40, 13],
+        "rotation": "R270"
+      },
+      {
+        "id": 3,
+        "kind": "Diode",
+        "designator": "D3",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "model": "1N4007",
+        "area": "1",
+        "pos": [26, 29],
+        "rotation": "R270"
+      },
+      {
+        "id": 4,
+        "kind": "Diode",
+        "designator": "D4",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "model": "1N4007",
+        "area": "1",
+        "pos": [40, 29],
+        "rotation": "R270"
+      },
+      {
+        "id": 5,
+        "kind": "Capacitor",
+        "designator": "C1",
+        "value": "100u",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [52, 21],
+        "rotation": "R90"
+      },
+      {
+        "id": 6,
+        "kind": "Resistor",
+        "designator": "R1",
+        "value": "1k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [62, 21],
+        "rotation": "R90"
+      },
+      {
+        "id": 7,
+        "kind": "Ground",
+        "designator": "GND1",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [52, 32],
+        "rotation": "R0"
+      }
+    ],
+    "wires": [
+      { "id": 8, "start": [26, 10], "end": [40, 10] },
+      { "id": 9, "start": [40, 10], "end": [52, 10] },
+      { "id": 10, "start": [52, 10], "end": [62, 10] },
+      { "id": 11, "start": [26, 32], "end": [40, 32] },
+      { "id": 12, "start": [40, 32], "end": [52, 32] },
+      { "id": 13, "start": [52, 32], "end": [62, 32] },
+      { "id": 14, "start": [26, 16], "end": [26, 21] },
+      { "id": 15, "start": [26, 21], "end": [26, 26] },
+      { "id": 16, "start": [40, 16], "end": [40, 21] },
+      { "id": 17, "start": [40, 21], "end": [40, 26] },
+      { "id": 18, "start": [26, 21], "end": [30, 21] },
+      { "id": 19, "start": [36, 21], "end": [40, 21] },
+      { "id": 20, "start": [52, 10], "end": [52, 18] },
+      { "id": 21, "start": [52, 24], "end": [52, 32] },
+      { "id": 22, "start": [62, 10], "end": [62, 18] },
+      { "id": 23, "start": [62, 24], "end": [62, 32] }
+    ],
+    "labels": [
+      { "id": 24, "name": "ac1", "pos": [27, 21] },
+      { "id": 25, "name": "ac2", "pos": [37, 21] },
+      { "id": 26, "name": "out", "pos": [57, 10] }
+    ],
+    "next_id": 27
+  },
+  "analyses": {
+    "tran": { "enabled": true, "step": "50u", "stop": "60m", "uic": true }
+  }
+}

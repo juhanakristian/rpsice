@@ -26,20 +26,47 @@ pub enum ComponentKind {
     Inductor,
     VoltageSource,
     CurrentSource,
+    Diode,
+    Npn,
+    Pnp,
+    Nmos,
+    Pmos,
     Ground,
 }
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 6] = [
+    pub const ALL: [ComponentKind; 11] = [
         ComponentKind::Resistor,
         ComponentKind::Capacitor,
         ComponentKind::Inductor,
         ComponentKind::VoltageSource,
         ComponentKind::CurrentSource,
+        ComponentKind::Diode,
+        ComponentKind::Npn,
+        ComponentKind::Pnp,
+        ComponentKind::Nmos,
+        ComponentKind::Pmos,
         ComponentKind::Ground,
     ];
 
-    /// SPICE netlist prefix (also the toolbar label).
+    /// Human-readable name, shown in the toolbar tooltip and status bar.
+    pub fn name(self) -> &'static str {
+        match self {
+            ComponentKind::Resistor => "Resistor",
+            ComponentKind::Capacitor => "Capacitor",
+            ComponentKind::Inductor => "Inductor",
+            ComponentKind::VoltageSource => "Voltage source",
+            ComponentKind::CurrentSource => "Current source",
+            ComponentKind::Diode => "Diode",
+            ComponentKind::Npn => "NPN transistor",
+            ComponentKind::Pnp => "PNP transistor",
+            ComponentKind::Nmos => "N-channel MOSFET",
+            ComponentKind::Pmos => "P-channel MOSFET",
+            ComponentKind::Ground => "Ground",
+        }
+    }
+
+    /// SPICE netlist prefix.
     pub fn prefix(self) -> &'static str {
         match self {
             ComponentKind::Resistor => "R",
@@ -47,13 +74,45 @@ impl ComponentKind {
             ComponentKind::Inductor => "L",
             ComponentKind::VoltageSource => "V",
             ComponentKind::CurrentSource => "I",
+            ComponentKind::Diode => "D",
+            ComponentKind::Npn | ComponentKind::Pnp => "Q",
+            ComponentKind::Nmos | ComponentKind::Pmos => "M",
             ComponentKind::Ground => "GND",
         }
     }
 
-    /// Whether the component carries a value (everything but ground).
+    /// Whether the component carries a plain value.
     pub fn has_value(self) -> bool {
-        self != ComponentKind::Ground
+        matches!(
+            self,
+            ComponentKind::Resistor
+                | ComponentKind::Capacitor
+                | ComponentKind::Inductor
+                | ComponentKind::VoltageSource
+                | ComponentKind::CurrentSource
+        )
+    }
+
+    /// Diode, BJT or MOSFET; these use a model instead of a plain value.
+    pub fn is_nonlinear(self) -> bool {
+        matches!(
+            self,
+            ComponentKind::Diode
+                | ComponentKind::Npn
+                | ComponentKind::Pnp
+                | ComponentKind::Nmos
+                | ComponentKind::Pmos
+        )
+    }
+
+    /// SPICE pin order (`C B E`, `D G S`, `A K`).
+    pub fn pin_names(self) -> &'static [&'static str] {
+        match self {
+            ComponentKind::Diode => &["A", "K"],
+            ComponentKind::Npn | ComponentKind::Pnp => &["C", "B", "E"],
+            ComponentKind::Nmos | ComponentKind::Pmos => &["D", "G", "S"],
+            _ => &[],
+        }
     }
 
     /// Voltage/current sources take waveform parameters rather than a plain
@@ -73,7 +132,20 @@ impl ComponentKind {
             ComponentKind::Inductor => "1m",
             ComponentKind::VoltageSource => "1",
             ComponentKind::CurrentSource => "1m",
+            ComponentKind::Diode
+            | ComponentKind::Npn
+            | ComponentKind::Pnp
+            | ComponentKind::Nmos
+            | ComponentKind::Pmos => "",
             ComponentKind::Ground => "",
+        }
+    }
+
+    /// Bundled model assigned on placement; empty when there is none.
+    pub fn default_model(self) -> &'static str {
+        match self {
+            ComponentKind::Diode => "1N4148",
+            _ => "",
         }
     }
 
@@ -86,6 +158,11 @@ impl ComponentKind {
                 &[(-3, 0), (3, 0)]
             }
             ComponentKind::VoltageSource | ComponentKind::CurrentSource => &[(0, -3), (0, 3)],
+            ComponentKind::Diode => &[(-3, 0), (3, 0)],
+            // Collector (or drain), base (or gate), emitter (or source).
+            ComponentKind::Npn | ComponentKind::Pnp | ComponentKind::Nmos | ComponentKind::Pmos => {
+                &[(0, -3), (-3, 0), (0, 3)]
+            }
             ComponentKind::Ground => &[(0, 0)],
         }
     }
@@ -98,6 +175,10 @@ impl ComponentKind {
                 ((-3, -1), (3, 1))
             }
             ComponentKind::VoltageSource | ComponentKind::CurrentSource => ((-2, -3), (2, 3)),
+            ComponentKind::Diode => ((-3, -1), (3, 1)),
+            ComponentKind::Npn | ComponentKind::Pnp | ComponentKind::Nmos | ComponentKind::Pmos => {
+                ((-3, -3), (3, 3))
+            }
             ComponentKind::Ground => ((-1, 0), (1, 2)),
         }
     }
@@ -228,6 +309,19 @@ pub struct Component {
     /// AC stimulus amplitude for sources; empty means no AC excitation.
     #[serde(default = "default_ac_amplitude")]
     pub ac_amplitude: String,
+    /// Non-linear device model name (empty until assigned).
+    #[serde(default)]
+    pub model: String,
+    /// Diode/BJT area.
+    #[serde(default = "default_one")]
+    pub area: String,
+    /// MOSFET width/length/multiplicity.
+    #[serde(default = "default_width")]
+    pub width: String,
+    #[serde(default = "default_length")]
+    pub length: String,
+    #[serde(default = "default_multiplicity")]
+    pub multiplier: String,
     pub pos: GridPos,
     pub rotation: Rotation,
 }
@@ -236,7 +330,42 @@ fn default_ac_amplitude() -> String {
     "1".to_string()
 }
 
+fn default_one() -> String {
+    "1".to_string()
+}
+
+fn default_width() -> String {
+    "100u".to_string()
+}
+
+fn default_length() -> String {
+    "100u".to_string()
+}
+
+fn default_multiplicity() -> String {
+    "1".to_string()
+}
+
 impl Component {
+    /// A freshly placed component with defaults for its kind.
+    pub fn new(id: u64, kind: ComponentKind, designator: impl Into<String>, pos: GridPos) -> Self {
+        Self {
+            id,
+            kind,
+            designator: designator.into(),
+            value: kind.default_value().to_string(),
+            waveform: None,
+            ac_amplitude: default_ac_amplitude(),
+            model: kind.default_model().to_string(),
+            area: default_one(),
+            width: default_width(),
+            length: default_length(),
+            multiplier: default_multiplicity(),
+            pos,
+            rotation: Rotation::R0,
+        }
+    }
+
     /// Absolute pin positions in grid units.
     pub fn pin_positions(&self) -> Vec<GridPos> {
         self.kind
@@ -312,17 +441,8 @@ impl Schematic {
         let id = self.next_id;
         self.next_id += 1;
         let designator = self.next_designator(kind.prefix());
-        let component = Component {
-            id,
-            kind,
-            designator,
-            value: kind.default_value().to_string(),
-            waveform: None,
-            ac_amplitude: default_ac_amplitude(),
-            pos,
-            rotation: Rotation::R0,
-        };
-        self.components.push(component);
+        self.components
+            .push(Component::new(id, kind, designator, pos));
         id
     }
 
@@ -632,5 +752,69 @@ mod tests {
         assert_eq!(all.len(), 2);
         let only_r = s.components_in_rect((-5.0, -5.0), (5.0, 5.0));
         assert_eq!(only_r, vec![r]);
+    }
+}
+
+#[cfg(test)]
+mod nonlinear_tests {
+    use super::*;
+
+    #[test]
+    fn nonlinear_pins_and_names() {
+        assert_eq!(ComponentKind::Diode.pins(), &[(-3, 0), (3, 0)]);
+        assert_eq!(ComponentKind::Diode.pin_names(), &["A", "K"]);
+        assert_eq!(ComponentKind::Npn.pins(), &[(0, -3), (-3, 0), (0, 3)]);
+        assert_eq!(ComponentKind::Npn.pin_names(), &["C", "B", "E"]);
+        assert_eq!(ComponentKind::Pnp.pin_names(), &["C", "B", "E"]);
+        assert_eq!(ComponentKind::Nmos.pin_names(), &["D", "G", "S"]);
+        assert_eq!(ComponentKind::Pmos.pins(), &[(0, -3), (-3, 0), (0, 3)]);
+        assert!(ComponentKind::Diode.is_nonlinear());
+        assert!(!ComponentKind::Resistor.is_nonlinear());
+        assert!(!ComponentKind::Npn.has_value());
+        assert!(ComponentKind::Npn.default_value().is_empty());
+    }
+
+    #[test]
+    fn nonlinear_designators_share_prefixes() {
+        let mut s = Schematic::new();
+        let d = s.add_component(ComponentKind::Diode, (0, 0));
+        let q1 = s.add_component(ComponentKind::Npn, (10, 0));
+        let q2 = s.add_component(ComponentKind::Pnp, (20, 0));
+        let m1 = s.add_component(ComponentKind::Nmos, (30, 0));
+        let m2 = s.add_component(ComponentKind::Pmos, (40, 0));
+        assert_eq!(s.component(d).unwrap().designator, "D1");
+        assert_eq!(s.component(q1).unwrap().designator, "Q1");
+        assert_eq!(s.component(q2).unwrap().designator, "Q2");
+        assert_eq!(s.component(m1).unwrap().designator, "M1");
+        assert_eq!(s.component(m2).unwrap().designator, "M2");
+    }
+
+    #[test]
+    fn nonlinear_pins_rotate_with_the_component() {
+        let mut s = Schematic::new();
+        let id = s.add_component(ComponentKind::Npn, (10, 10));
+        let c = s.component_mut(id).unwrap();
+        c.rotation = Rotation::R90;
+        assert_eq!(c.pin_positions(), vec![(13, 10), (10, 7), (7, 10)]);
+    }
+
+    #[test]
+    fn v2_component_json_gets_instance_defaults() {
+        let json = r#"{
+            "id": 3,
+            "kind": "Resistor",
+            "designator": "R1",
+            "value": "1k",
+            "pos": [0, 0],
+            "rotation": "R0"
+        }"#;
+        let c: Component = serde_json::from_str(json).unwrap();
+        assert_eq!(c.model, "");
+        assert_eq!(c.area, "1");
+        assert_eq!(c.width, "100u");
+        assert_eq!(c.length, "100u");
+        assert_eq!(c.multiplier, "1");
+        assert_eq!(c.ac_amplitude, "1");
+        assert!(c.waveform.is_none());
     }
 }
