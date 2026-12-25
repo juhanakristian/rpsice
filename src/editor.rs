@@ -869,6 +869,9 @@ impl Editor {
             painter.circle_filled(a, 3.0, color);
         }
 
+        let hovered = self
+            .hover
+            .and_then(|(x, y)| self.schematic.component_at((x as f32, y as f32)));
         for c in self.schematic.components() {
             let selected = self.selection.contains(&c.id);
             let color = if selected {
@@ -877,6 +880,9 @@ impl Editor {
                 ui.visuals().text_color()
             };
             self.draw_component(&painter, rect, c, color, false);
+            if selected || hovered == Some(c.id) {
+                self.draw_pin_names(&painter, rect, c, color);
+            }
         }
         // Placement ghost.
         if let Tool::Place(kind) = self.tool
@@ -886,6 +892,7 @@ impl Editor {
             ghost.rotation = self.place_rotation;
             let color = ui.visuals().text_color().gamma_multiply(0.45);
             self.draw_component(&painter, rect, &ghost, color, true);
+            self.draw_pin_names(&painter, rect, &ghost, color);
         }
         // Net labels on top of the wires, warning-colored when detached.
         let detached: HashSet<u64> = nets
@@ -1418,6 +1425,18 @@ impl Editor {
         }
     }
 
+    fn draw_pin_names(&self, painter: &Painter, rect: Rect, c: &Component, color: Color32) {
+        for (name, pos) in pin_name_layout(c) {
+            painter.text(
+                self.world_to_screen(rect, pos),
+                egui::Align2::CENTER_CENTER,
+                name,
+                egui::FontId::proportional(11.0),
+                color,
+            );
+        }
+    }
+
     fn draw_component(
         &self,
         painter: &Painter,
@@ -1519,6 +1538,26 @@ fn text_layout(c: &Component) -> [TextSlot; 2] {
             slot((left, top), Align2::LEFT_BOTTOM, 0.0),
         ],
     }
+}
+
+/// Pin names of a non-linear device, each beside the outer end of its lead:
+/// above horizontal leads and left of vertical ones, away from the text of
+/// [`text_layout`].
+fn pin_name_layout(c: &Component) -> Vec<(&'static str, (f32, f32))> {
+    c.kind
+        .pin_names()
+        .iter()
+        .zip(c.pin_positions())
+        .map(|(&name, pin)| {
+            let (dx, dy) = ((pin.0 - c.pos.0) as f32, (pin.1 - c.pos.1) as f32);
+            let offset = if dy == 0.0 {
+                (dx - 0.5 * dx.signum(), -0.8)
+            } else {
+                (-0.8, dy - 0.5 * dy.signum())
+            };
+            (name, (c.pos.0 as f32 + offset.0, c.pos.1 as f32 + offset.1))
+        })
+        .collect()
 }
 
 /// Net containing a point (wire interior or coincident pin), if any.
@@ -1878,6 +1917,22 @@ mod undo_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn pin_names_follow_rotation() {
+        let mut q = Component::new(0, ComponentKind::Npn, "Q1", (10, 10));
+        assert_eq!(
+            pin_name_layout(&q),
+            [("C", (9.2, 7.5)), ("B", (7.5, 9.2)), ("E", (9.2, 12.5))]
+        );
+        q.rotation = q.rotation.cw(); // collector right, base up, emitter left
+        assert_eq!(
+            pin_name_layout(&q),
+            [("C", (12.5, 9.2)), ("B", (9.2, 7.5)), ("E", (7.5, 9.2))]
+        );
+        let r = Component::new(1, ComponentKind::Resistor, "R1", (0, 0));
+        assert!(pin_name_layout(&r).is_empty());
     }
 
     #[test]

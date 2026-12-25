@@ -2,6 +2,44 @@
 
 All notable changes to rspice are documented in this file.
 
+## [0.3.0] - 2026-12-25
+
+Non-linear circuits: diodes, transistors and device models.
+
+### Added
+
+- Diodes, NPN/PNP transistors and N/P-channel MOSFETs, with pin letters shown
+  on hover, selection and placement.
+- Bundled models: 1N4148, 1N4007, 2N3904, 2N3906, 2N7000, IRF540 and IRF9540.
+  The MOSFETs are simplified level-1 approximations.
+- View → Models… for a project's own `.model` cards (D, NPN, PNP, NMOS, PMOS
+  and VDMOS): add, edit, duplicate and delete, checked while typing.
+- Model, area and W/L/M settings in the component dialog.
+- Extra SPICE directives in the Simulate dialog, limited to simulator settings
+  such as `.options`, `.ic` and `.temp`.
+- Bridge rectifier, common-emitter amplifier and MOSFET switch examples.
+- Toolbar icons with tooltips, replacing the letters.
+
+### Changed
+
+- Names and values sit beside vertical parts instead of on their wires, and
+  SIN/PULSE sources show their waveform instead of an unused DC value.
+- AC plots label every decade.
+- Runs open on the first tab with curves instead of the OP table.
+- Examples can bring their own analysis settings.
+
+### Fixed
+
+- "ID clash" warnings on the OP results tab.
+- The view controls no longer get pushed out of the toolbar by long hints.
+- Line breaks in component fields of a crafted project file could add lines to
+  the netlist, including ngspice commands; they are now rejected.
+
+### Compatibility
+
+- The project format is still version 2. rspice 0.2 can't open files with the
+  new parts, and ignores custom models and directives.
+
 ## [0.2.0] - 2026-10-25
 
 ### Added

@@ -13,7 +13,7 @@ make analog electronics interesting: **diodes, NPN/PNP BJTs and N/P
 enhancement MOSFETs**, backed by a model system that beginners can use out of
 the box and experienced users can extend.
 
-**Acceptance test for v0.3:** load the bundled half-wave rectifier, run TRAN
+**Acceptance test for v0.3:** load the bundled bridge rectifier, run TRAN
 and see the filtered output; load the common-emitter amplifier, run OP and AC
 and see midband gain; load the N-MOSFET switch, pulse the gate and see it
 switch; open **View → Models**, duplicate a built-in card, edit it and use it
@@ -33,7 +33,8 @@ rerun with models and directives restored.
 | Instance parameters | Area for D/Q; W/L/M for MOSFETs | Covers the useful cases, keeps netlist generation predictable |
 | Model edits | Project-level and dirty-tracked; **not** part of schematic undo | Text editors keep their own undo; mixing model histories into snapshots is overkill |
 | Netlist | Referenced `.model` cards, then extra directives, then analyses | Clean decks; unused cards cannot break a run |
-| Project format | **Version 3** (custom models + directives + device fields); v2 loads with empty models | Same additive migration path as v2 |
+| Project format | Stays at **version 2**; custom models, directives and device fields are optional additions | No users yet, so telling old builds to update isn't worth a bump |
+| Directives | Allow-list of simulator settings | ngspice runs shell commands from `.control` blocks and included files, so a shared project could otherwise execute code |
 | Convergence | Surface ngspice diagnostics; “Extra SPICE directives” escape hatch | Covers `.options`/`.nodeset`/`.ic` without a solver-options rabbit hole |
 | Palette | Flat wrapping toolbar, separate polarity buttons | One-click placement; kind/symbol/model filter stay consistent |
 | Pin labels | Shown on hover/selection (`A/K`, `C/B/E`, `D/G/S`) | Teaching aid without permanent clutter |
@@ -43,10 +44,10 @@ rerun with models and directives restored.
 
 **In for v0.3:** diode, NPN/PNP, N/P-MOSFET components with symbols, named
 pins and rotation; bundled model library (1N4148, 1N4007, 2N3904, 2N3906,
-2N7000, IRF540); custom model cards with a Models window (add/edit/delete,
+2N7000, IRF540, IRF9540); custom model cards with a Models window (add/edit/delete,
 duplicate-to-custom, validation); device dialogs with model selection and
 instance parameters; `.model` and extra-directive emission; pre-run validation
-for models/params; project format 3; three non-linear examples; ngspice
+for models/params; three non-linear examples; ngspice
 integration tests.
 
 **Explicit non-goals for v0.3:** 4-terminal MOSFETs/IC-style bulk, JFETs,
@@ -66,7 +67,7 @@ Library (rspice::):
   netlist/       schematic + models + directives → SPICE deck, validation
   analysis.rs    analysis settings and .op/.dc/.ac/.tran lines
   sim/           ngspice runner and ASCII rawfile parser
-  project/       versioned JSON projects (v3) and app settings
+  project/       versioned JSON projects and app settings
 
 Binary (src/main.rs):
   app.rs         panels, menus, dialogs, results tabs, cursors, models window
@@ -80,7 +81,7 @@ Binary (src/main.rs):
    palette; model card type/parser and the bundled library.
 2. **M2 — Models & netlists (L):** model store + validation, device/model
    netlist emission, Models window, device edit dialog.
-3. **M3 — Persistence & runs (M):** project format 3, extra-directive UI and
+3. **M3 — Persistence & runs (M):** model/directive persistence, extra-directive UI and
    deck integration, non-linear example projects.
 4. **M4 — Verification & release (S–M):** ngspice tests for every built-in
    card and the three acceptance circuits; docs, version bump, tag.
@@ -90,7 +91,7 @@ Binary (src/main.rs):
 - **Unit:** model-card parsing (types, continuations, malformed), name/type
   resolution and collisions, device reference/type/parameter validation,
   golden netlists for D/Q/M (including MOS bulk = source and W/L/M), project
-  v3 round trip and v2 migration, directive ordering.
+  round trip with models and directives, v1 migration, directive ordering.
 - **Integration (real ngspice, skipped when absent):** every bundled model
   card simulates; rectifier TRAN output charges; common-emitter OP + AC shows
   midband gain; MOSFET switch toggles; custom model survives save/reload.
@@ -106,7 +107,7 @@ Binary (src/main.rs):
   hover, golden netlists, level-1 cards with W/L ratio defaults.
 - **Convergence failures** → readable ngspice diagnostics plus the extra
   directives escape hatch.
-- **Project drift** → v3 round-trip and v2 migration tests; built-ins stored
+- **Project drift** → round-trip and v1 migration tests; built-ins stored
   by name only.
 - **Scope creep** → non-goal list above; device-current annotations and
   `.lib` import wait.
@@ -125,7 +126,7 @@ Broken down into tracer-bullet tickets under `.scratch/v0-3/issues/`
 06 device/model netlist         ← 01,03,04
 07 Models window                ← 03,05
 08 device edit dialog           ← 01,05,07
-09 project format 3             ← 01,03
+09 project format 3 (dropped)   ← 01,03
 10 extra directives             ← 06,09
 11 non-linear examples          ← 02,06,08,09
 12 ngspice integration tests    ← 04,08,11

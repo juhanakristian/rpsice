@@ -32,7 +32,8 @@ cargo run --release
 
 1. **Draw** — pick a part in the toolbar (hover an icon for its name) and
    click the canvas to place it. `R` rotates before placement; click a placed
-   part and press `R` to rotate it.
+   part and press `R` to rotate it. Hover or select a diode or transistor to
+   see its pin letters (A/K, C/B/E, D/G/S).
 2. **Wire** — press `W` (or the Wire button) and click grid points to route
    Manhattan wires. `Esc` ends a chain, `Esc` again leaves wire mode. Wires
    meeting at a T get a junction dot; crossing wires are *not* connected.
@@ -45,7 +46,7 @@ cargo run --release
 4. **Edit** — press `V` for the Select tool. Drag to move, drag empty space
    for a marquee, `Del` to delete, double-click for the component dialog.
    Sources get DC / SIN / PULSE parameters and an AC amplitude.
-   Diodes and transistors get a model and instance parameters instead.
+   Diodes and transistors get a model plus an area, or W/L/M for MOSFETs.
    **View → Models…** shows the bundled models and lets you paste in your own
    `.model` cards (D, NPN, PNP, NMOS, PMOS or VDMOS), which are saved with the
    project.
@@ -63,7 +64,7 @@ cargo run --release
    **View → Show operating point** annotates node voltages and source
    currents on the schematic after an OP run.
 7. **Persist** — projects save as versioned JSON (format 2, including net
-   labels and analysis settings). **File → Export netlist…** writes the
+   labels, analysis settings, custom models and directives). **File → Export netlist…** writes the
    preview deck as `.cir`. Drafts prompt Save/Discard/Cancel before being
    replaced or closed. Undo with `Ctrl/Cmd+Z`, redo with `Ctrl/Cmd+Shift+Z`.
 8. **Navigate** — middle- or right-drag pans, the wheel zooms around the
@@ -100,13 +101,29 @@ nearly 0 V.
 7. **File → Save**, quit, reopen with **File → Open…**, and **Run** again:
    labels and analysis settings are restored.
 
+Non-linear circuits:
+
+1. **File → Examples → Bridge rectifier**, **Run**: `v(out)` settles between
+   about 7.9 and 8.6 V.
+2. **File → Examples → Common-emitter amplifier**, **Run**: the AC tab shows a
+   gain of about 150 between roughly 1 kHz and 1 MHz, and the TRAN tab an
+   inverted sine.
+3. **File → Examples → MOSFET switch**, **Run**: `v(out)` drops to nearly 0 V
+   while `v(gate)` is high.
+4. **View → Models…**: select 2N7000, **Duplicate to edit**, change `VTO=2` to
+   `VTO=4`, and **Save**. Double-click `M1` and pick `2N7000_2`.
+5. **Simulate → Configure analyses…**: enter `.options reltol=1e-4` under
+   **Extra SPICE directives** and **Run**. Both show up in the netlist preview.
+6. Save, reopen and **Run** again: the model and directive are restored.
+
 ## Tests
 
 ```sh
 cargo test
 ```
 
-Unit tests cover the schematic model, connectivity, netlist generation,
+Unit tests cover the schematic model, connectivity, device models, netlist
+generation,
 analysis lines and rawfile parsing. Integration tests exercise the full
 draw → netlist → ngspice → results path and the bundled examples; they skip
 themselves when ngspice is not installed.
@@ -116,12 +133,15 @@ themselves when ngspice is not installed.
 ```
 src/
   schematic/   components, wires, union-find connectivity
-  netlist/     schematic → SPICE deck, validation, value parsing
+  models/      model cards, bundled library (builtin.lib), project models
+  netlist/     schematic → SPICE deck, directives, validation, value parsing
   analysis.rs  OP/DC/AC/TRAN configuration and analysis lines
   sim/         ngspice process runner and ASCII rawfile parser
   project/     versioned JSON projects and app settings
   editor.rs    canvas, tools, symbol drawing, labels, undo, OP overlay
-  format.rs    engineering-number formatting
+  models_window.rs  View → Models… window
+  multiline.rs keyboard focus of multi-line text editors
+  format.rs    engineering-number and axis formatting
   app.rs       panels, menus, dialogs, results tabs, cursors, dirty guard
 examples/      bundled example projects
 ```
