@@ -1,4 +1,5 @@
-//! Device models: SPICE `.model` card parsing and the bundled library.
+//! Device models: SPICE `.model` cards, op-amp `.subckt` blocks and the
+//! bundled library.
 //!
 //! Only the name and type are interpreted; the card text is kept verbatim
 //! for the netlist, so any parameter ngspice understands can be used. Model
@@ -11,8 +12,10 @@ use thiserror::Error;
 use crate::schematic::ComponentKind;
 
 mod store;
+mod subcircuit;
 
 pub use store::ModelStore;
+pub use subcircuit::{OpAmpPin, with_pin_order};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelKind {
@@ -21,6 +24,7 @@ pub enum ModelKind {
     Pnp,
     Nmos,
     Pmos,
+    OpAmp,
 }
 
 impl ModelKind {
@@ -32,6 +36,7 @@ impl ModelKind {
             ModelKind::Pnp => "PNP",
             ModelKind::Nmos => "N-channel MOSFET",
             ModelKind::Pmos => "P-channel MOSFET",
+            ModelKind::OpAmp => "op-amp",
         }
     }
 
@@ -43,6 +48,7 @@ impl ModelKind {
             ModelKind::Pnp => "PNP",
             ModelKind::Nmos => "NMOS",
             ModelKind::Pmos => "PMOS",
+            ModelKind::OpAmp => "op-amp",
         }
     }
 
@@ -55,6 +61,7 @@ impl ModelKind {
                 | (ModelKind::Pnp, ComponentKind::Pnp)
                 | (ModelKind::Nmos, ComponentKind::Nmos)
                 | (ModelKind::Pmos, ComponentKind::Pmos)
+                | (ModelKind::OpAmp, ComponentKind::OpAmp)
         )
     }
 }
@@ -63,7 +70,9 @@ impl ModelKind {
 pub enum ModelError {
     #[error("model card is empty")]
     Empty,
-    #[error("model card must start with '.model <name> <type>(…)', found '{0}'")]
+    #[error(
+        "model must start with '.model <name> <type>(…)' or '.subckt <name> <pins>', found '{0}'"
+    )]
     NotAModel(String),
     #[error("model name is missing: expected '.model <name> <type>(…)'")]
     MissingName,
@@ -81,13 +90,15 @@ pub enum ModelError {
     BadContinuation { line: usize, text: String },
     #[error("line {0}: '*#' starts an ngspice command: put a space after the '*'")]
     CommandComment(usize),
+    #[error("{0}")]
+    Subcircuit(String),
     #[error("'{0}' is a bundled model: choose another name")]
     Reserved(String),
     #[error("this project already has a model named '{0}'")]
     Duplicate(String),
 }
 
-/// One parsed `.model` card.
+/// One parsed `.model` card or op-amp `.subckt` block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeviceModel {
     pub name: String,
@@ -95,13 +106,29 @@ pub struct DeviceModel {
     /// A power MOSFET of ngspice's `VDMOS` type. Those have no separate bulk
     /// and no W/L.
     pub vdmos: bool,
+    /// An op-amp subcircuit's nodes in its own order, with the pin each one
+    /// goes to. Empty for `.model` cards.
+    pub op_amp_pins: Vec<(String, OpAmpPin)>,
+    /// The order of `op_amp_pins` is only the usual one, not a known one.
+    pub pins_assumed: bool,
     /// Card text as written, without surrounding blank space.
     pub card: String,
 }
 
 impl DeviceModel {
-    /// Parse the text of exactly one model card.
+    /// Parse the text of exactly one model card or subcircuit.
     pub fn parse(text: &str) -> Result<Self, ModelError> {
+        if subcircuit::is_subcircuit(text) {
+            let parsed = subcircuit::parse(text)?;
+            return Ok(Self {
+                name: parsed.name,
+                kind: ModelKind::OpAmp,
+                vdmos: false,
+                op_amp_pins: parsed.pins,
+                pins_assumed: parsed.pins_assumed,
+                card: text.trim().replace("\r\n", "\n"),
+            });
+        }
         let card = text.trim();
         let logical = logical_line(card)?;
 
@@ -141,12 +168,17 @@ impl DeviceModel {
             name,
             kind,
             vdmos: type_name.eq_ignore_ascii_case("vdmos"),
+            op_amp_pins: Vec::new(),
+            pins_assumed: false,
             card: card.to_string(),
         })
     }
 
     /// The card's text with another model name.
     pub fn renamed(&self, name: &str) -> String {
+        if self.kind == ModelKind::OpAmp {
+            return subcircuit::renamed(&self.card, &self.name, name);
+        }
         let (keyword, rest) = self.card.split_at(".model".len());
         format!("{keyword}{}", rest.replacen(&self.name, name, 1))
     }
@@ -237,7 +269,8 @@ static BUILTINS: LazyLock<Vec<DeviceModel>> = LazyLock::new(|| {
         .collect()
 });
 
-/// Split library text into cards, leaving out comments and blank lines.
+/// Split library text into cards and subcircuits, leaving out comments and
+/// blank lines.
 fn split_cards(source: &str) -> Vec<String> {
     let mut cards: Vec<String> = Vec::new();
     for line in source.lines().map(str::trim) {
@@ -245,7 +278,7 @@ fn split_cards(source: &str) -> Vec<String> {
             continue;
         }
         match cards.last_mut() {
-            Some(card) if line.starts_with('+') => {
+            Some(card) if line.starts_with('+') || is_open_subcircuit(card) => {
                 card.push('\n');
                 card.push_str(line);
             }
@@ -253,6 +286,11 @@ fn split_cards(source: &str) -> Vec<String> {
         }
     }
     cards
+}
+
+fn is_open_subcircuit(card: &str) -> bool {
+    let last = card.lines().next_back().unwrap_or_default();
+    subcircuit::is_subcircuit(card) && !last.to_ascii_lowercase().starts_with(".ends")
 }
 
 /// All bundled models, in library order.
@@ -371,6 +409,7 @@ mod tests {
             (ModelKind::Pnp, ComponentKind::Pnp),
             (ModelKind::Nmos, ComponentKind::Nmos),
             (ModelKind::Pmos, ComponentKind::Pmos),
+            (ModelKind::OpAmp, ComponentKind::OpAmp),
         ];
         for (model, own) in kinds {
             for device in ComponentKind::ALL {
@@ -395,6 +434,8 @@ mod tests {
                 ("2N7000", ModelKind::Nmos),
                 ("IRF540", ModelKind::Nmos),
                 ("IRF9540", ModelKind::Pmos),
+                ("LM358", ModelKind::OpAmp),
+                ("TL072", ModelKind::OpAmp),
             ]
         );
         assert!(is_reserved("irf540"));

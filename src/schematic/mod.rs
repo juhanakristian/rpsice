@@ -36,6 +36,10 @@ pub enum ComponentKind {
     Ground,
 }
 
+/// Unrotated V+ and V- pins of an op-amp with a real part's model. They come
+/// after the kind's own pins.
+const OP_AMP_SUPPLY_PINS: [GridPos; 2] = [(0, -3), (0, 3)];
+
 impl ComponentKind {
     pub const ALL: [ComponentKind; 12] = [
         ComponentKind::Resistor,
@@ -402,6 +406,12 @@ impl Component {
         }
     }
 
+    /// Whether this is an op-amp with a real part's model, which is powered
+    /// through two extra pins: V+ and V-.
+    pub fn has_supply_pins(&self) -> bool {
+        self.kind == ComponentKind::OpAmp && !self.model.trim().is_empty()
+    }
+
     /// Flip top to bottom as seen on screen, whatever the rotation.
     pub fn flip(&mut self) {
         self.mirrored = !self.mirrored;
@@ -416,9 +426,15 @@ impl Component {
 
     /// Absolute pin positions in grid units.
     pub fn pin_positions(&self) -> Vec<GridPos> {
+        let supply = if self.has_supply_pins() {
+            OP_AMP_SUPPLY_PINS.as_slice()
+        } else {
+            &[]
+        };
         self.kind
             .pins()
             .iter()
+            .chain(supply)
             .map(|&p| {
                 let (rx, ry) = self.oriented(p);
                 (self.pos.0 + rx, self.pos.1 + ry)
@@ -442,7 +458,9 @@ impl Component {
         }
         if self.kind == ComponentKind::OpAmp {
             let (min, max) = (self.output_min.trim(), self.output_max.trim());
-            return if min.is_empty() && max.is_empty() {
+            return if self.has_supply_pins() {
+                self.model.clone()
+            } else if min.is_empty() && max.is_empty() {
                 format!("gain {}", self.value)
             } else {
                 format!("{min} to {}", with_unit(max, "V"))
@@ -476,7 +494,10 @@ impl Component {
 
     /// Absolute bounding box (min, max) in grid units.
     pub fn bounds(&self) -> (GridPos, GridPos) {
-        let (min, max) = self.kind.bounds();
+        let (mut min, mut max) = self.kind.bounds();
+        if self.has_supply_pins() {
+            (min.1, max.1) = (OP_AMP_SUPPLY_PINS[0].1, OP_AMP_SUPPLY_PINS[1].1);
+        }
         let corners = [(min.0, min.1), (max.0, max.1)];
         let rotated: Vec<GridPos> = corners.iter().map(|&c| self.oriented(c)).collect();
         let (mut lo, mut hi) = (rotated[0], rotated[0]);
@@ -963,6 +984,16 @@ mod nonlinear_tests {
                 assert_eq!(flipped, c);
             }
         }
+    }
+
+    #[test]
+    fn a_model_adds_supply_pins_to_an_op_amp() {
+        let mut u = Component::new(0, ComponentKind::OpAmp, "U1", (10, 10));
+        assert_eq!((u.pin_positions().len(), u.bounds().0), (3, (7, 8)));
+        u.model = "LM358".into();
+        assert_eq!(u.pin_positions()[3..], [(10, 7), (10, 13)]);
+        assert_eq!(u.bounds(), ((7, 7), (13, 13)));
+        assert_eq!(u.caption(), "LM358");
     }
 
     #[test]

@@ -826,7 +826,8 @@ impl Editor {
                     value: c.value.clone(),
                     show_value: c.kind.has_value(),
                     source: c.kind.is_source().then(|| SourceEdit::from_component(c)),
-                    device: c.kind.is_nonlinear().then(|| DeviceEdit::from_component(c)),
+                    device: (c.kind.is_nonlinear() || c.kind == ComponentKind::OpAmp)
+                        .then(|| DeviceEdit::from_component(c)),
                     output_limits: (c.kind == ComponentKind::OpAmp)
                         .then(|| [c.output_min.clone(), c.output_max.clone()]),
                     first_frame: true,
@@ -1250,6 +1251,10 @@ impl Editor {
             ..
         } = dlg;
 
+        // Gain and output limits belong to the ideal op-amp only.
+        let real_op_amp = device
+            .as_ref()
+            .is_some_and(|dev| dev.kind == ComponentKind::OpAmp && !dev.model.is_empty());
         let enter = crate::multiline::confirm_pressed(ctx);
         let mut open = true;
         let mut apply = false;
@@ -1265,7 +1270,7 @@ impl Editor {
                 });
                 match source {
                     None => {
-                        if *show_value {
+                        if *show_value && !real_op_amp {
                             ui.horizontal(|ui| {
                                 ui.label(if output_limits.is_some() {
                                     "Gain"
@@ -1319,14 +1324,18 @@ impl Editor {
                 if let Some(dev) = device {
                     ui.horizontal(|ui| {
                         ui.label("Model");
+                        let is_op_amp = dev.kind == ComponentKind::OpAmp;
                         let selected = if dev.model.is_empty() {
-                            "(none)"
+                            if is_op_amp { "Ideal" } else { "(none)" }
                         } else {
                             &dev.model
                         };
                         egui::ComboBox::from_id_salt("device_model")
                             .selected_text(selected.to_string())
                             .show_ui(ui, |ui| {
+                                if is_op_amp {
+                                    ui.selectable_value(&mut dev.model, String::new(), "Ideal");
+                                }
                                 for m in models.compatible(dev.kind) {
                                     ui.selectable_value(&mut dev.model, m.name.clone(), &m.name);
                                 }
@@ -1342,11 +1351,13 @@ impl Editor {
                             param_row(ui, "Length (L)", &mut dev.length);
                         }
                         param_row(ui, "Multiplier (M)", &mut dev.multiplier);
-                    } else {
+                    } else if dev.kind != ComponentKind::OpAmp {
                         param_row(ui, "Area", &mut dev.area);
                     }
                 }
-                if let Some([min, max]) = output_limits {
+                if real_op_amp {
+                    ui.weak("Powered through its V+ and V- pins.");
+                } else if let Some([min, max]) = output_limits {
                     param_row(ui, "Lowest output (V)", min);
                     param_row(ui, "Highest output (V)", max);
                     ui.weak("Leave both empty for an unlimited output.");
@@ -1496,6 +1507,12 @@ impl Editor {
             self.world_to_screen(rect, (c.pos.0 as f32 + rx, c.pos.1 as f32 + ry))
         };
         draw_symbol(painter, &to_screen, c.kind, color);
+        if c.has_supply_pins() {
+            let stroke = Stroke::new(1.5, color);
+            for (from, to) in [(-1.0, -3.0), (1.0, 3.0)] {
+                painter.line_segment([to_screen(0.0, from), to_screen(0.0, to)], stroke);
+            }
+        }
 
         // Pin terminals.
         for (px, py) in c.pin_positions() {
@@ -1561,6 +1578,33 @@ fn text_layout(c: &Component) -> [TextSlot; 2] {
         | ComponentKind::Diode => 1.5,
         _ => 2.4,
     };
+    if c.has_supply_pins() && above && below {
+        // Output to a side, supplies above and below: beside the V- or V+
+        // lead, on the output side.
+        let (x, bottom_align, top_align) = if on_right {
+            (pos.0 + 0.6, Align2::LEFT_BOTTOM, Align2::LEFT_TOP)
+        } else {
+            (pos.0 - 0.6, Align2::RIGHT_BOTTOM, Align2::RIGHT_TOP)
+        };
+        return [
+            slot((x, pos.1 - 1.4), bottom_align, 0.0),
+            slot((x, pos.1 + 1.4), top_align, 0.0),
+        ];
+    }
+    if c.has_supply_pins() {
+        // Output up or down, supplies on both sides: beside the output.
+        return if below {
+            [
+                slot((pos.0 + 1.4, pos.1 + 0.3), Align2::LEFT_TOP, 0.0),
+                slot((pos.0 + 1.4, pos.1 + 0.3), Align2::LEFT_TOP, 1.0),
+            ]
+        } else {
+            [
+                slot((pos.0 + 1.4, pos.1 - 0.3), Align2::LEFT_BOTTOM, -1.0),
+                slot((pos.0 + 1.4, pos.1 - 0.3), Align2::LEFT_BOTTOM, 0.0),
+            ]
+        };
+    }
     match (above, below) {
         // In the corners the triangle leaves free on its output side.
         (false, false) if c.kind == ComponentKind::OpAmp => {
@@ -1602,16 +1646,30 @@ fn text_layout(c: &Component) -> [TextSlot; 2] {
 /// above horizontal leads and left of vertical ones, away from the text of
 /// [`text_layout`].
 fn pin_name_layout(c: &Component) -> Vec<(&'static str, (f32, f32))> {
-    c.kind
-        .pin_names()
+    let mut pins = c.pin_positions();
+    // Beside the lead: left of or above it, but away from an op-amp's output,
+    // where its name goes.
+    let mut beside = -0.8;
+    let names = if c.has_supply_pins() {
+        let output = pins[2];
+        if output.0 < c.pos.0 || output.1 < c.pos.1 {
+            beside = 0.8;
+        }
+        // The symbol itself shows which input is which.
+        pins.drain(..3);
+        &["V+", "V-"]
+    } else {
+        c.kind.pin_names()
+    };
+    names
         .iter()
-        .zip(c.pin_positions())
+        .zip(pins)
         .map(|(&name, pin)| {
             let (dx, dy) = ((pin.0 - c.pos.0) as f32, (pin.1 - c.pos.1) as f32);
             let offset = if dy == 0.0 {
-                (dx - 0.5 * dx.signum(), -0.8)
+                (dx - 0.5 * dx.signum(), beside)
             } else {
-                (-0.8, dy - 0.5 * dy.signum())
+                (beside, dy - 0.5 * dy.signum())
             };
             (name, (c.pos.0 as f32 + offset.0, c.pos.1 as f32 + offset.1))
         })
@@ -2004,6 +2062,18 @@ mod undo_tests {
         assert_eq!(
             pin_name_layout(&q),
             [("C", (12.5, 9.2)), ("B", (9.2, 7.5)), ("E", (7.5, 9.2))]
+        );
+        let mut u = Component::new(2, ComponentKind::OpAmp, "U1", (0, 0));
+        assert!(pin_name_layout(&u).is_empty());
+        u.model = "LM358".into();
+        assert_eq!(
+            pin_name_layout(&u),
+            [("V+", (-0.8, -2.5)), ("V-", (-0.8, 2.5))]
+        );
+        u.rotation = Rotation::R180;
+        assert_eq!(
+            pin_name_layout(&u),
+            [("V+", (0.8, 2.5)), ("V-", (0.8, -2.5))]
         );
         let r = Component::new(1, ComponentKind::Resistor, "R1", (0, 0));
         assert!(pin_name_layout(&r).is_empty());

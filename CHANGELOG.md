@@ -7,6 +7,9 @@ All notable changes to rspice are documented in this file.
 ### Added
 
 - Ideal op-amp with adjustable gain and optional output limits, and an inverting amplifier example.
+- Real op-amps with V+ and V- supply pins: bundled, simplified LM358 and
+  TL072 models, and pasted `.subckt` blocks in the Models window.
+- Examples: an LM358 amplifier, and a TL072 audio preamp and low-pass filter.
 - `F` flips the part being placed, or the selected ones, top to bottom.
 
 ## [0.3.0] - 2026-12-25

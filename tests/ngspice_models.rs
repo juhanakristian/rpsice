@@ -85,6 +85,13 @@ fn bundled_models_behave_like_their_devices() {
                 let on = switch(10);
                 assert!(on < 0.2, "{name} should be on: {on}");
             }
+            ModelKind::OpAmp => {
+                // A follower on a single supply.
+                let out = op_out(&format!(
+                    "V1 in 0 2\nV2 vcc 0 12\nXU1 in out vcc 0 out {name}\nR1 out 0 10k\n{card}"
+                ));
+                assert!((out - 2.0).abs() < 0.01, "{name}: {out}");
+            }
         }
     }
 }
@@ -354,4 +361,171 @@ fn op_amp_output_clips_at_its_limits() {
     let raw = run(&generate(&project.schematic).run_deck(".ac dec 5 10 1k"));
     let gain = raw.magnitude_series("v(out)").expect("v(out)");
     assert!(gain.iter().all(|g| (g - 10.0).abs() < 0.01), "{gain:?}");
+}
+
+fn range(series: &[f64]) -> (f64, f64) {
+    let max = series.iter().copied().fold(f64::MIN, f64::max);
+    (series.iter().copied().fold(f64::MAX, f64::min), max)
+}
+
+/// The LM358 example with another op-amp model and input sine.
+fn lm358_example(store: &ModelStore, model: &str, amplitude: &str) -> Vec<f64> {
+    let mut project =
+        rspice::project::from_json(include_str!("../examples/lm358_amplifier.json")).unwrap();
+    let ids: Vec<_> = project
+        .schematic
+        .components()
+        .iter()
+        .map(|c| c.id)
+        .collect();
+    for id in ids {
+        let c = project.schematic.component_mut(id).unwrap();
+        if c.kind == ComponentKind::OpAmp {
+            c.model = model.into();
+        }
+        if let Some(Waveform::Sin(sin)) = &mut c.waveform {
+            sin.amplitude = amplitude.into();
+        }
+    }
+    let netlist = generate_with(&project.schematic, store, "");
+    assert!(netlist.validation.is_clean(), "{:?}", netlist.validation);
+    let raw = run(&netlist.run_deck(&AnalysisKind::Tran.spice_line(&project.analyses)));
+    // Only signals of the schematic are left.
+    assert!(raw.variables.iter().all(|v| !v.name.contains('.')));
+    assert_eq!(raw.variables.len(), raw.data.len());
+    raw.real_series("v(out)").expect("v(out)")
+}
+
+#[test]
+fn lm358_amplifies_by_three_and_clips_at_its_supply() {
+    if !ngspice_available() {
+        eprintln!("skipping lm358_amplifies_by_three: ngspice not installed");
+        return;
+    }
+    let store = ModelStore::default();
+    let (min, max) = range(&lm358_example(&store, "LM358", "500m"));
+    assert!(
+        (min - 1.5).abs() < 0.02 && (max - 4.5).abs() < 0.02,
+        "{min}..{max}"
+    );
+    let (min, max) = range(&lm358_example(&store, "LM358", "5"));
+    assert!((-0.01..0.1).contains(&min), "{min}");
+    assert!((10.0..11.0).contains(&max), "{max}");
+}
+
+/// The circuit topology most manufacturers' op-amp models use.
+const BOYLE: &str = "\
+* generic Boyle macromodel, textbook topology
+.SUBCKT BOYLE 1 2 3 4 5
+  C1   11 12 5.544E-12
+  C2    6  7 20.00E-12
+  DC    5 53 DX
+  DE   54  5 DX
+  DLP  90 91 DX
+  DLN  92 90 DX
+  DP    4  3 DX
+  EGND 99  0 POLY(2) (3,0) (4,0) 0 .5 .5
+  FB    7 99 POLY(5) VB VC VE VLP VLN 0 15.91E6 -20E6 20E6 20E6 -20E6
+  GA    6  0 11 12 125.7E-6
+  GCM   0  6 10 99 7.067E-9
+  IEE   3 10 DC 10.04E-6
+  HLIM 90  0 VLIM 1K
+  Q1   11  2 13 QX
+  Q2   12  1 14 QX
+  R2    6  9 100.0E3
+  RC1   4 11 7.957E3
+  RC2   4 12 7.957E3
+  RE1  13 10 2.773E3
+  RE2  14 10 2.773E3
+  REE  10 99 19.92E6
+  RO1   8  5 50
+  RO2   7 99 50
+  RP    3  4 30.31E3
+  VB    9  0 DC 0
+  VC    3 53 DC 2.100
+  VE   54  4 DC .6
+  VLIM  7  8 DC 0
+  VLP  91  0 DC 40
+  VLN   0 92 DC 40
+.MODEL DX D(IS=800.0E-18)
+.MODEL QX PNP(IS=800.0E-18 BF=250)
+.ENDS
+";
+
+#[test]
+fn pasted_manufacturer_style_op_amp_works() {
+    if !ngspice_available() {
+        eprintln!("skipping pasted_manufacturer_style_op_amp: ngspice not installed");
+        return;
+    }
+    let mut store = ModelStore::default();
+    let name = store.save(None, BOYLE).unwrap();
+    let (min, max) = range(&lm358_example(&store, &name, "500m"));
+    assert!(
+        (min - 1.5).abs() < 0.02 && (max - 4.5).abs() < 0.02,
+        "{min}..{max}"
+    );
+
+    // The same block with its pins listed in another order.
+    let card = BOYLE.replace(".SUBCKT BOYLE 1 2 3 4 5", ".SUBCKT OTHER 5 4 1 3 2");
+    let card = format!("* rspice pins: out V- in+ V+ in-\n{card}");
+    store.save(None, &card).unwrap();
+    let (min, max) = range(&lm358_example(&store, "OTHER", "500m"));
+    assert!(
+        (min - 1.5).abs() < 0.02 && (max - 4.5).abs() < 0.02,
+        "{min}..{max}"
+    );
+}
+
+/// AC gain of a bundled example at `freq`, from the nearest point.
+fn gain_at(raw: &RawFile, freq: f64) -> f64 {
+    let gain = raw.magnitude_series("v(out)").expect("v(out)");
+    let points = raw.x_values().into_iter().zip(gain);
+    let distance = |f: f64| (f / freq).ln().abs();
+    points
+        .min_by(|a, b| distance(a.0).total_cmp(&distance(b.0)))
+        .unwrap()
+        .1
+}
+
+#[test]
+fn tl072_preamp_example_amplifies_the_audio_band() {
+    if !ngspice_available() {
+        eprintln!("skipping tl072_preamp_example: ngspice not installed");
+        return;
+    }
+    let json = include_str!("../examples/tl072_preamp.json");
+    let raw = run_example(json, AnalysisKind::Ac);
+    for freq in [20.0, 1e3, 20e3] {
+        let gain = gain_at(&raw, freq);
+        assert!((gain - 11.0).abs() < 0.1, "{freq} Hz: {gain}");
+    }
+    // 3 MHz of bandwidth shared by a gain of 11.
+    let corner = gain_at(&raw, 3e6 / 11.0) / 11.0;
+    assert!((0.6..0.8).contains(&corner), "{corner}");
+
+    let raw = run_example(json, AnalysisKind::Tran);
+    let (min, max) = range(&raw.real_series("v(out)").expect("v(out)"));
+    assert!(
+        (max - 1.1).abs() < 0.03 && (min + 1.1).abs() < 0.03,
+        "{min}..{max}"
+    );
+}
+
+#[test]
+fn tl072_filter_example_is_a_second_order_low_pass() {
+    if !ngspice_available() {
+        eprintln!("skipping tl072_filter_example: ngspice not installed");
+        return;
+    }
+    let json = include_str!("../examples/tl072_filter.json");
+    let raw = run_example(json, AnalysisKind::Ac);
+    assert!((gain_at(&raw, 10.0) - 1.0).abs() < 0.01);
+    // Corner at 1/(2 pi 10k sqrt(10n 22n)), Q = sqrt(22/10)/2.
+    let corner = gain_at(&raw, 1073.0);
+    assert!((0.69..0.8).contains(&corner), "{corner}");
+    // 40 dB per decade above it.
+    let decade = gain_at(&raw, 10_730.0);
+    assert!((0.008..0.012).contains(&decade), "{decade}");
+    run_example(json, AnalysisKind::Tran);
 }

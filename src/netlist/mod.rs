@@ -10,7 +10,7 @@ use std::collections::HashMap;
 pub mod directives;
 
 use crate::analysis::Analyses;
-use crate::models::{DeviceModel, ModelStore};
+use crate::models::{DeviceModel, ModelStore, OpAmpPin};
 use crate::schematic::labels;
 use crate::schematic::nets::{compute_nets, net_names};
 use crate::schematic::{Component, ComponentKind, Schematic};
@@ -126,7 +126,7 @@ pub fn generate_with(s: &Schematic, models: &ModelStore, directives: &str) -> Ne
             continue;
         }
         check_designator(c, &mut validation);
-        let nodes: Vec<&str> = (0..c.kind.pins().len())
+        let nodes: Vec<&str> = (0..c.pin_positions().len())
             .map(|i| pin_net.get(&(c.id, i)).copied().unwrap_or("?"))
             .collect();
         if c.kind.is_nonlinear() {
@@ -138,6 +138,25 @@ pub fn generate_with(s: &Schematic, models: &ModelStore, directives: &str) -> Ne
             }
             let vdmos = model.is_some_and(|m| m.vdmos);
             lines.push(device_line(c, &nodes, vdmos, &mut validation));
+            continue;
+        }
+        if c.has_supply_pins() {
+            if let Some(model) = resolve_model(c, models, &mut validation) {
+                if !used_models.contains(&model) {
+                    used_models.push(model);
+                }
+                let order: Vec<&str> = model
+                    .op_amp_pins
+                    .iter()
+                    .map(|(_, pin)| nodes[pin.component_pin()])
+                    .collect();
+                lines.push(format!(
+                    "X{} {} {}",
+                    c.designator,
+                    order.join(" "),
+                    model.name
+                ));
+            }
             continue;
         }
         if c.kind == ComponentKind::OpAmp {
@@ -191,13 +210,14 @@ pub fn generate_with(s: &Schematic, models: &ModelStore, directives: &str) -> Ne
     lines.push(".end".to_string());
 
     for &(cid, pidx, _) in &map.unconnected_pins {
-        let designator = s
-            .component(cid)
-            .map(|c| c.designator.as_str())
-            .unwrap_or("?");
+        let Some(c) = s.component(cid) else { continue };
+        let pin = OpAmpPin::USUAL_ORDER
+            .into_iter()
+            .find(|pin| c.kind == ComponentKind::OpAmp && pin.component_pin() == pidx)
+            .map_or_else(|| (pidx + 1).to_string(), |pin| pin.label().to_string());
         validation
             .warnings
-            .push(format!("{designator}: pin {} is unconnected", pidx + 1));
+            .push(format!("{}: pin {pin} is unconnected", c.designator));
     }
 
     Netlist {
@@ -873,6 +893,49 @@ mod tests {
                 "{errors:?}"
             );
         }
+    }
+
+    #[test]
+    fn op_amp_models_become_subcircuit_calls() {
+        let mut s = Schematic::new();
+        for (x, model) in [(0, "LM358"), (20, "swapped"), (40, "Lm358")] {
+            let id = s.add_component(ComponentKind::OpAmp, (x, 0));
+            s.component_mut(id).unwrap().model = model.into();
+        }
+        let pins = [
+            ("n", (-3, -1)),
+            ("p", (-3, 1)),
+            ("o", (3, 0)),
+            ("vp", (0, -3)),
+        ];
+        for (name, pos) in pins {
+            for x in [0, 20] {
+                s.add_label(format!("{name}{x}"), (pos.0 + x, pos.1));
+            }
+        }
+        let mut store = ModelStore::default();
+        let card = ".subckt Swapped OUT IN- IN+ VEE VCC\nR1 OUT VEE 1k\n.ends";
+        store.save(None, card).unwrap();
+        let netlist = generate_with(&s, &store, "");
+        let text = &netlist.text;
+        // The bundled part's order is in+, in-, V+, V-, out.
+        assert!(text.contains("\nXU1 p0 n0 vp0 net"), "{text}");
+        assert!(text.contains(" o0 LM358\n"), "{text}");
+        assert!(text.contains("\nXU2 o20 n20 p20 net"), "{text}");
+        assert!(text.contains(" vp20 Swapped\n"), "{text}");
+        assert_eq!(text.matches(".subckt LM358").count(), 1, "{text}");
+        assert!(text.contains(card), "{text}");
+        let warnings = &netlist.validation.warnings;
+        assert!(
+            warnings.contains(&"U1: pin V- is unconnected".to_string()),
+            "{warnings:?}"
+        );
+
+        let errors = generate(&s).validation.errors;
+        assert!(
+            errors.contains(&"U2: unknown model 'swapped'".to_string()),
+            "{errors:?}"
+        );
     }
 
     #[test]
