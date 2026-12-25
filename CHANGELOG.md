@@ -47,6 +47,13 @@ Non-linear circuits: diodes, transistors and device models.
 - The project format is still version 2. rspice 0.2 can't open files with the
   new parts, and ignores custom models and directives.
 
+### Security
+
+- A project file could make ngspice run shell commands through a part's
+  designator. Designators must now be plain names that start with the part's
+  letter. Earlier versions are affected: don't run projects from people you
+  don't trust with them.
+
 ## [0.2.0] - 2026-10-25
 
 ### Added

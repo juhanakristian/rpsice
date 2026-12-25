@@ -79,6 +79,8 @@ pub enum ModelError {
     TrailingText { name: String, text: String },
     #[error("line {line} must start with '+' to continue the model card: '{text}'")]
     BadContinuation { line: usize, text: String },
+    #[error("line {0}: '*#' starts an ngspice command: put a space after the '*'")]
+    CommandComment(usize),
     #[error("'{0}' is a bundled model: choose another name")]
     Reserved(String),
     #[error("this project already has a model named '{0}'")]
@@ -156,6 +158,10 @@ fn logical_line(card: &str) -> Result<String, ModelError> {
     let mut joined = String::new();
     for (i, raw) in card.lines().enumerate() {
         let line = raw.split(';').next().unwrap_or_default().trim();
+        // ngspice runs the rest of such a line as a command.
+        if line.starts_with("*#") {
+            return Err(ModelError::CommandComment(i + 1));
+        }
         if i == 0 {
             joined.push_str(line);
         } else if let Some(rest) = line.strip_prefix('+') {
@@ -344,6 +350,7 @@ mod tests {
                     text: "RS=2)".into(),
                 },
             ),
+            (".model X D(IS=1)\n *#shell ls", CommandComment(2)),
             (
                 ".model X D(IS=1)\n.model Y D(IS=1)",
                 BadContinuation {
