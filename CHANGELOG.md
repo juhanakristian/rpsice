@@ -7,6 +7,7 @@ All notable changes to rspice are documented in this file.
 ### Added
 
 - Ideal op-amp with adjustable gain and optional output limits, and an inverting amplifier example.
+- `F` flips the part being placed, or the selected ones, top to bottom.
 
 ## [0.3.0] - 2026-12-25
 

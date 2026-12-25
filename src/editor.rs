@@ -182,6 +182,7 @@ pub struct Editor {
     pan: Vec2,
     zoom: f32,
     place_rotation: Rotation,
+    place_mirrored: bool,
     drag: Option<Drag>,
     dialog: Option<EditDialog>,
     models_request: Option<String>,
@@ -206,6 +207,7 @@ impl Default for Editor {
             pan: Vec2::ZERO,
             zoom: 1.0,
             place_rotation: Rotation::R0,
+            place_mirrored: false,
             drag: None,
             dialog: None,
             models_request: None,
@@ -337,9 +339,9 @@ impl Editor {
             ui.separator();
             let hint = match self.tool {
                 Tool::Select => {
-                    "drag: move/resize wires · marquee on empty · R rotate · Del delete · dbl-click edit"
+                    "drag: move/resize wires · marquee on empty · R rotate · F flip · Del delete · dbl-click edit"
                 }
-                Tool::Place(_) => "click: place · R rotate · Esc/right-click: cancel",
+                Tool::Place(_) => "click: place · R rotate · F flip · Esc/right-click: cancel",
                 Tool::Wire => "click: vertex · double-click: end · Esc: cancel",
                 Tool::Label => "click a wire/pin to name it · dbl-click a label to rename",
             };
@@ -381,6 +383,25 @@ impl Editor {
         }
         if response.on_hover_text(name).clicked() {
             self.tool = tool;
+        }
+    }
+
+    /// Flip the part being placed, or the selected ones, top to bottom.
+    fn flip(&mut self) {
+        match self.tool {
+            Tool::Place(_) => {
+                self.place_mirrored = !self.place_mirrored;
+                self.place_rotation = self.place_rotation.inverse();
+            }
+            Tool::Select if !self.selection.is_empty() => {
+                self.push_undo();
+                for &id in &self.selection {
+                    if let Some(c) = self.schematic.component_mut(id) {
+                        c.flip();
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -476,6 +497,9 @@ impl Editor {
                     }
                     Tool::Wire | Tool::Label => {}
                 }
+            }
+            if ctx.input(|i| i.key_pressed(Key::F)) {
+                self.flip();
             }
             if ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace))
                 && (!self.selection.is_empty()
@@ -709,7 +733,9 @@ impl Editor {
                 Tool::Place(kind) => {
                     self.push_undo();
                     let id = self.schematic.add_component(kind, snap(world));
-                    self.schematic.component_mut(id).unwrap().rotation = self.place_rotation;
+                    let c = self.schematic.component_mut(id).unwrap();
+                    c.rotation = self.place_rotation;
+                    c.mirrored = self.place_mirrored;
                 }
                 Tool::Wire => {
                     let p = snap(world);
@@ -894,6 +920,7 @@ impl Editor {
         {
             let mut ghost = Component::new(u64::MAX, kind, kind.prefix(), g);
             ghost.rotation = self.place_rotation;
+            ghost.mirrored = self.place_mirrored;
             let color = ui.visuals().text_color().gamma_multiply(0.45);
             self.draw_component(&painter, rect, &ghost, color, true);
             self.draw_pin_names(&painter, rect, &ghost, color);
@@ -1465,7 +1492,7 @@ impl Editor {
         ghost: bool,
     ) {
         let to_screen = |lx: f32, ly: f32| -> Pos2 {
-            let (rx, ry) = rot(c.rotation, lx, ly);
+            let (rx, ry) = rot(c.rotation, lx, if c.mirrored { -ly } else { ly });
             self.world_to_screen(rect, (c.pos.0 as f32 + rx, c.pos.1 as f32 + ry))
         };
         draw_symbol(painter, &to_screen, c.kind, color);
@@ -1945,8 +1972,11 @@ mod undo_tests {
                 continue;
             }
             let mut c = Component::new(0, kind, "X1", (0, 0));
-            for _ in 0..4 {
+            for step in 0..8 {
                 c.rotation = c.rotation.cw();
+                if step == 4 {
+                    c.flip();
+                }
                 let pins = c.pin_positions();
                 for slot in text_layout(&c) {
                     let (x, y) = slot.anchor;
@@ -1997,6 +2027,25 @@ mod undo_tests {
         assert_eq!([&u.value, &u.output_min, &u.output_max], ["50k", "0", "5"]);
         e.undo();
         assert!(e.schematic.component(id).unwrap().output_max.is_empty());
+    }
+
+    #[test]
+    fn flip_applies_to_the_selection_and_the_next_part() {
+        let mut e = Editor::default();
+        let id = e.schematic.add_component(ComponentKind::OpAmp, (0, 0));
+        e.flip();
+        assert!(!e.can_undo(), "nothing selected");
+        e.selection.insert(id);
+        e.flip();
+        assert!(e.schematic.component(id).unwrap().mirrored);
+        e.undo();
+        assert!(!e.schematic.component(id).unwrap().mirrored);
+
+        e.tool = Tool::Place(ComponentKind::Npn);
+        e.place_rotation = Rotation::R90;
+        e.flip();
+        assert!(e.place_mirrored);
+        assert_eq!(e.place_rotation, Rotation::R270);
     }
 
     #[test]

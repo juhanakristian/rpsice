@@ -835,6 +835,7 @@ impl eframe::App for RspiceApp {
                         for (key, action) in [
                             ("Esc", "Cancel tool action / clear selection"),
                             ("R", "Rotate placement or selection"),
+                            ("F", "Flip placement or selection top to bottom"),
                             ("Del / Backspace", "Delete selected components and wires"),
                             ("W", "Wire tool"),
                             ("V", "Select tool"),

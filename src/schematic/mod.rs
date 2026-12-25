@@ -220,6 +220,15 @@ impl Rotation {
         }
     }
 
+    /// The rotation that undoes this one.
+    pub fn inverse(self) -> Self {
+        match self {
+            Rotation::R90 => Rotation::R270,
+            Rotation::R270 => Rotation::R90,
+            unchanged => unchanged,
+        }
+    }
+
     /// Apply the rotation to a grid offset. `(1, 0)` turns to `(0, 1)`
     /// (screen-down) under `R90`.
     pub fn apply(self, p: GridPos) -> GridPos {
@@ -345,6 +354,9 @@ pub struct Component {
     pub output_max: String,
     pub pos: GridPos,
     pub rotation: Rotation,
+    /// Mirrored top to bottom, before the rotation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
 }
 
 fn default_ac_amplitude() -> String {
@@ -386,7 +398,20 @@ impl Component {
             output_max: String::new(),
             pos,
             rotation: Rotation::R0,
+            mirrored: false,
         }
+    }
+
+    /// Flip top to bottom as seen on screen, whatever the rotation.
+    pub fn flip(&mut self) {
+        self.mirrored = !self.mirrored;
+        self.rotation = self.rotation.inverse();
+    }
+
+    /// Offset from the component's position of a point of the unrotated
+    /// symbol.
+    fn oriented(&self, (x, y): GridPos) -> GridPos {
+        self.rotation.apply((x, if self.mirrored { -y } else { y }))
     }
 
     /// Absolute pin positions in grid units.
@@ -395,7 +420,7 @@ impl Component {
             .pins()
             .iter()
             .map(|&p| {
-                let (rx, ry) = self.rotation.apply(p);
+                let (rx, ry) = self.oriented(p);
                 (self.pos.0 + rx, self.pos.1 + ry)
             })
             .collect()
@@ -453,7 +478,7 @@ impl Component {
     pub fn bounds(&self) -> (GridPos, GridPos) {
         let (min, max) = self.kind.bounds();
         let corners = [(min.0, min.1), (max.0, max.1)];
-        let rotated: Vec<GridPos> = corners.iter().map(|&c| self.rotation.apply(c)).collect();
+        let rotated: Vec<GridPos> = corners.iter().map(|&c| self.oriented(c)).collect();
         let (mut lo, mut hi) = (rotated[0], rotated[0]);
         for c in &rotated[1..] {
             lo = (lo.0.min(c.0), lo.1.min(c.1));
@@ -912,6 +937,43 @@ mod nonlinear_tests {
         let c = s.component_mut(id).unwrap();
         c.rotation = Rotation::R90;
         assert_eq!(c.pin_positions(), vec![(13, 10), (10, 7), (7, 10)]);
+    }
+
+    #[test]
+    fn flipping_mirrors_on_screen_in_any_rotation() {
+        for kind in ComponentKind::ALL {
+            let mut c = Component::new(0, kind, "X1", (10, 10));
+            for step in 0..8 {
+                if step == 4 {
+                    c.flip();
+                }
+                c.rotation = c.rotation.cw();
+                let mut flipped = c.clone();
+                flipped.flip();
+                let mirror = |(x, y): GridPos| (x, 20 - y);
+                let expected: Vec<GridPos> = c.pin_positions().into_iter().map(mirror).collect();
+                assert_eq!(flipped.pin_positions(), expected, "{kind:?}");
+                let (min, max) = c.bounds();
+                assert_eq!(
+                    flipped.bounds(),
+                    ((min.0, 20 - max.1), (max.0, 20 - min.1)),
+                    "{kind:?}"
+                );
+                flipped.flip();
+                assert_eq!(flipped, c);
+            }
+        }
+    }
+
+    #[test]
+    fn mirrored_is_saved_only_when_set() {
+        let mut c = Component::new(0, ComponentKind::OpAmp, "U1", (0, 0));
+        assert!(!serde_json::to_string(&c).unwrap().contains("mirrored"));
+        c.flip();
+        // The non-inverting input is now on top.
+        assert_eq!(c.pin_positions(), [(-3, 1), (-3, -1), (3, 0)]);
+        let json = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<Component>(&json).unwrap(), c);
     }
 
     #[test]

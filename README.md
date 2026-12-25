@@ -31,8 +31,8 @@ cargo run --release
 ## Quick tour
 
 1. **Draw** — pick a part in the toolbar (hover an icon for its name) and
-   click the canvas to place it. `R` rotates before placement; click a placed
-   part and press `R` to rotate it. Hover or select a diode or transistor to
+   click the canvas to place it. `R` rotates and `F` flips (top to bottom), both
+   before placement and for selected parts. Hover or select a diode or transistor to
    see its pin letters (A/K, C/B/E, D/G/S).
 2. **Wire** — press `W` (or the Wire button) and click grid points to route
    Manhattan wires. `Esc` ends a chain, `Esc` again leaves wire mode. Wires
