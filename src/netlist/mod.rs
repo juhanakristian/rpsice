@@ -125,6 +125,7 @@ pub fn generate_with(s: &Schematic, models: &ModelStore, directives: &str) -> Ne
         if c.kind == ComponentKind::Ground {
             continue;
         }
+        check_designator(c, &mut validation);
         let nodes: Vec<&str> = (0..c.kind.pins().len())
             .map(|i| pin_net.get(&(c.id, i)).copied().unwrap_or("?"))
             .collect();
@@ -198,6 +199,22 @@ pub fn generate_with(s: &Schematic, models: &ModelStore, directives: &str) -> Ne
     Netlist {
         text: lines.join("\n") + "\n",
         validation,
+    }
+}
+
+/// A designator starts a deck line, so anything but a plain name could turn
+/// the line into another element or into a command such as `.include`.
+fn check_designator(c: &Component, validation: &mut Validation) {
+    let name = &c.designator;
+    let prefix = c.kind.prefix();
+    let has_prefix = name
+        .get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix));
+    if !has_prefix || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        validation.errors.push(format!(
+            "invalid designator '{name}': use letters, digits and underscores, \
+             starting with {prefix}"
+        ));
     }
 }
 
@@ -770,6 +787,29 @@ mod tests {
         store.save(None, ".model Power VDMOS(Vto=3 Kp=20)").unwrap();
         let text = generate_with(&s, &store, "").text;
         assert!(text.contains("\nM1 d g 0 Power M=1\n"), "{text}");
+    }
+
+    #[test]
+    fn designators_must_be_plain_names() {
+        for kind in ComponentKind::ALL {
+            if kind == ComponentKind::Ground {
+                continue;
+            }
+            let mut s = Schematic::new();
+            let id = s.add_component(kind, (0, 0));
+            let mut refused = |name: &str| {
+                s.component_mut(id).unwrap().designator = name.into();
+                let errors = generate(&s).validation.errors;
+                errors.iter().any(|e| e.starts_with("invalid designator"))
+            };
+            let prefix = kind.prefix();
+            assert!(!refused(&format!("{prefix}1")));
+            assert!(!refused(&format!("{}_load2", prefix.to_lowercase())));
+            for name in ["", "*#shell ls", ".include x", "LOAD-1", "é1"] {
+                assert!(refused(name), "{kind:?} {name}");
+            }
+            assert!(refused(&format!("{prefix}1 a 0 1k")));
+        }
     }
 
     #[test]
