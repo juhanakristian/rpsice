@@ -2,13 +2,14 @@ use std::path::PathBuf;
 
 use rspice::analysis::{self, Analyses, AnalysisKind, SweepType};
 use rspice::models::ModelStore;
-use rspice::netlist::{Validation, generate_with};
+use rspice::netlist::{Validation, directives, generate_with};
 use rspice::project::{Baseline, Project, Settings};
 use rspice::sim::{RawFile, SimHandle, SimStatus};
 
 use crate::editor::{Editor, OpAnnotations};
 use crate::format;
 use crate::models_window::ModelsWindow;
+use crate::multiline;
 
 const ERROR_COLOR: egui::Color32 = egui::Color32::from_rgb(235, 90, 90);
 
@@ -108,6 +109,8 @@ pub struct RspiceApp {
     /// The project's own device models, next to the bundled ones.
     models: ModelStore,
     models_window: ModelsWindow,
+    /// Extra SPICE directives for the deck.
+    directives: String,
     simulate_open: bool,
     project_path: Option<PathBuf>,
     baseline: Baseline,
@@ -134,6 +137,7 @@ impl Default for RspiceApp {
             analyses: Analyses::default(),
             models: ModelStore::default(),
             models_window: ModelsWindow::default(),
+            directives: String::new(),
             simulate_open: false,
             project_path: None,
             baseline: Baseline::new(Project::default()),
@@ -165,6 +169,7 @@ impl RspiceApp {
             schematic: self.editor.schematic.clone(),
             analyses: self.analyses.clone(),
             models: self.models.clone(),
+            directives: self.directives.clone(),
         }
     }
 
@@ -287,7 +292,7 @@ impl RspiceApp {
         if self.runs.iter().any(|tab| tab.sim.is_running()) {
             return;
         }
-        let netlist = generate_with(&self.editor.schematic, &self.models);
+        let netlist = generate_with(&self.editor.schematic, &self.models, &self.directives);
         if netlist.validation.has_errors() {
             self.note("run blocked: fix the netlist errors listed in the console");
             return;
@@ -338,6 +343,7 @@ impl RspiceApp {
                 self.project_path = None;
                 self.analyses = project.analyses;
                 self.set_models(project.models);
+                self.directives = project.directives;
                 self.analyses.ac.enabled |= example.ac;
                 self.op_overlay = None;
                 self.baseline.update(self.current_project());
@@ -357,6 +363,7 @@ impl RspiceApp {
         self.cancel_runs();
         self.editor = Editor::default();
         self.set_models(ModelStore::default());
+        self.directives.clear();
         self.project_path = None;
         self.runs.clear();
         self.active_run = None;
@@ -376,6 +383,7 @@ impl RspiceApp {
                 self.cancel_runs();
                 self.analyses = project.analyses;
                 self.set_models(project.models);
+                self.directives = project.directives;
                 self.editor.replace_schematic(project.schematic);
                 self.note(format!("opened {}", path.display()));
                 self.project_path = Some(path);
@@ -398,7 +406,7 @@ impl RspiceApp {
 
     /// Write the preview deck (circuit + enabled analyses) to a `.cir` file.
     fn export_netlist(&mut self) {
-        let text = generate_with(&self.editor.schematic, &self.models)
+        let text = generate_with(&self.editor.schematic, &self.models, &self.directives)
             .with_analyses(&self.analyses)
             .text;
         let Some(path) = rfd::FileDialog::new()
@@ -467,7 +475,8 @@ impl RspiceApp {
     fn simulate_dialog(&mut self, ctx: &egui::Context) {
         let mut open = self.simulate_open;
         let mut run = false;
-        let errors = analysis::validate(&self.editor.schematic, &self.analyses);
+        let mut errors = analysis::validate(&self.editor.schematic, &self.analyses);
+        errors.extend(directives::check(&self.directives));
         egui::Window::new("Simulate")
             .open(&mut open)
             .resizable(false)
@@ -505,6 +514,17 @@ impl RspiceApp {
                     param_row(ui, "Stop", &mut a.dc.stop);
                     param_row(ui, "Step", &mut a.dc.step);
                 });
+                ui.separator();
+
+                ui.label("Extra SPICE directives");
+                ui.add(
+                    egui::TextEdit::multiline(&mut self.directives)
+                        .id(multiline::id(multiline::DIRECTIVES))
+                        .code_editor()
+                        .hint_text(".options reltol=1e-4\n.ic v(out)=0")
+                        .desired_rows(3)
+                        .desired_width(320.0),
+                );
 
                 for error in &errors {
                     ui.label(egui::RichText::new(format!("error: {error}")).color(ERROR_COLOR));
@@ -586,7 +606,7 @@ impl eframe::App for RspiceApp {
         self.poll_runs();
         self.sync_op_annotations();
 
-        let netlist = generate_with(&self.editor.schematic, &self.models);
+        let netlist = generate_with(&self.editor.schematic, &self.models, &self.directives);
         let preview = netlist.clone().with_analyses(&self.analyses);
         let analysis_errors = analysis::validate(&self.editor.schematic, &self.analyses);
         let running = self.runs.iter().any(|tab| tab.sim.is_running());
@@ -1197,10 +1217,12 @@ mod tests {
             .add_component(ComponentKind::Resistor, (0, 0));
         app.analyses.ac.enabled = true;
         app.models.save(None, ".model Mine D(IS=1n)").unwrap();
+        app.directives = ".temp 50".to_string();
         assert!(app.is_dirty());
 
         app.new_project();
         assert!(!app.is_dirty());
+        assert!(app.models.is_empty() && app.directives.is_empty());
         assert!(app.pending.is_none());
     }
 
@@ -1253,7 +1275,7 @@ mod export_tests {
     #[test]
     fn export_text_matches_the_preview_deck() {
         let app = RspiceApp::default();
-        let preview = generate_with(&app.editor.schematic, &app.models)
+        let preview = generate_with(&app.editor.schematic, &app.models, &app.directives)
             .with_analyses(&app.analyses)
             .text;
         // The export path writes exactly this text.
@@ -1378,7 +1400,7 @@ mod cursor_tests {
                 let mut output = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
                 output.textures_delta.clear();
                 if focus_card {
-                    let card = crate::models_window::card_editor_id();
+                    let card = multiline::id(multiline::MODEL_CARD);
                     ctx.memory_mut(|m| m.request_focus(card));
                 }
             }

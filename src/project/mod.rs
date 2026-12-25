@@ -3,7 +3,7 @@
 //! Projects are versioned JSON. The netlist is generated from the
 //! schematic, never stored. Version 2 adds net labels and analysis
 //! settings; version 1 files still load with defaults for both. Custom
-//! models are only written when a project has some.
+//! models and extra directives are only written when a project has some.
 
 use std::path::Path;
 
@@ -29,6 +29,8 @@ struct ProjectFile {
     analyses: Analyses,
     #[serde(default, skip_serializing_if = "ModelStore::is_empty")]
     models: ModelStore,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    directives: String,
 }
 
 /// A saved project: the drawing, its analysis configuration and its own
@@ -38,6 +40,8 @@ pub struct Project {
     pub schematic: Schematic,
     pub analyses: Analyses,
     pub models: ModelStore,
+    /// Extra SPICE directives for the deck.
+    pub directives: String,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -58,6 +62,7 @@ pub fn to_json(project: &Project) -> String {
         schematic: project.schematic.clone(),
         analyses: project.analyses.clone(),
         models: project.models.clone(),
+        directives: project.directives.clone(),
     };
     serde_json::to_string_pretty(&file).expect("project serializes")
 }
@@ -74,6 +79,7 @@ pub fn from_json(text: &str) -> Result<Project, ProjectError> {
         schematic: file.schematic,
         analyses: file.analyses,
         models: file.models,
+        directives: file.directives,
     })
 }
 
@@ -147,6 +153,15 @@ mod tests {
             },
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn directives_round_trip_and_mark_the_project_dirty() {
+        let mut project = sample();
+        assert!(!to_json(&project).contains("directives"));
+        project.directives = "* note\n\n.options reltol=1e-4\n".to_string();
+        assert_eq!(from_json(&to_json(&project)).unwrap(), project);
+        assert!(Baseline::new(sample()).is_dirty(&project));
     }
 
     #[test]

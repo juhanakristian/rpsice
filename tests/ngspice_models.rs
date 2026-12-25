@@ -241,7 +241,7 @@ fn custom_models_simulate_after_reload() {
         return;
     }
     let peak = |models: &ModelStore, schematic: &Schematic| {
-        let netlist = generate_with(schematic, models);
+        let netlist = generate_with(schematic, models, "");
         assert!(netlist.validation.is_clean(), "{:?}", netlist.validation);
         let raw = run(&netlist.run_deck(".tran 5u 2m"));
         let out = raw.real_series("v(out)").expect("v(out)");
@@ -274,9 +274,27 @@ fn custom_models_simulate_after_reload() {
         .unwrap()
         .id;
     switch.schematic.component_mut(fet).unwrap().model = "Power".into();
-    let netlist = generate_with(&switch.schematic, &switch.models);
+    let netlist = generate_with(&switch.schematic, &switch.models, "");
     let raw = run(&netlist.run_deck(".tran 1u 1m"));
     let out = raw.real_series("v(out)").expect("v(out)");
     let min = out.iter().copied().fold(f64::MAX, f64::min);
     assert!(min < 0.1, "{min}");
+}
+
+#[test]
+fn directives_change_the_simulation() {
+    if !ngspice_available() {
+        eprintln!("skipping directives_change_the_simulation: ngspice not installed");
+        return;
+    }
+    let peak = |directives: &str| {
+        let netlist = generate_with(&rectifier("1N4148"), &ModelStore::default(), directives);
+        assert!(netlist.validation.is_clean(), "{:?}", netlist.validation);
+        let raw = run(&netlist.run_deck(".tran 5u 2m"));
+        let out = raw.real_series("v(out)").expect("v(out)");
+        out.iter().copied().fold(f64::MIN, f64::max)
+    };
+    // A hot diode drops less voltage.
+    let (cold, hot) = (peak(""), peak("* hot\n\n.options reltol=1e-4\n.temp 125\n"));
+    assert!(hot > cold + 0.05, "{cold} {hot}");
 }

@@ -1151,7 +1151,7 @@ impl Editor {
             }
             dlg.first_frame = false;
             ui.horizontal(|ui| {
-                apply = ui.button("OK").clicked() || ui.input(|i| i.key_pressed(Key::Enter));
+                apply = ui.button("OK").clicked() || crate::multiline::confirm_pressed(ctx);
                 cancel = ui.button("Cancel").clicked();
             });
         });
@@ -1210,8 +1210,7 @@ impl Editor {
             ..
         } = dlg;
 
-        let enter = ctx.input(|i| i.key_pressed(Key::Enter))
-            && !ctx.memory(|m| m.has_focus(crate::models_window::card_editor_id()));
+        let enter = crate::multiline::confirm_pressed(ctx);
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;

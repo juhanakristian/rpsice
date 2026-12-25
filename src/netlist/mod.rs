@@ -7,6 +7,8 @@
 
 use std::collections::HashMap;
 
+pub mod directives;
+
 use crate::analysis::Analyses;
 use crate::models::{DeviceModel, ModelStore};
 use crate::schematic::labels;
@@ -85,11 +87,13 @@ impl Netlist {
 ///
 /// Devices can use the bundled models only; see [`generate_with`].
 pub fn generate(s: &Schematic) -> Netlist {
-    generate_with(s, &ModelStore::default())
+    generate_with(s, &ModelStore::default(), "")
 }
 
-/// Like [`generate`], with the project's own models as well.
-pub fn generate_with(s: &Schematic, models: &ModelStore) -> Netlist {
+/// Like [`generate`], with the project's own models and extra SPICE
+/// `directives`, which follow the model cards. Directives that don't pass
+/// [`directives::check`] are reported and left out.
+pub fn generate_with(s: &Schematic, models: &ModelStore, directives: &str) -> Netlist {
     let map = compute_nets(s);
     let names = net_names(s, &map);
 
@@ -160,7 +164,25 @@ pub fn generate_with(s: &Schematic, models: &ModelStore) -> Netlist {
         }
         lines.push(format!("{} {} {value}", c.designator, nodes.join(" ")));
     }
+    // Text fields can't hold line breaks, but a project file could: each
+    // would start a new line in the deck, with any command on it.
+    for line in &mut lines {
+        if line.contains(['\n', '\r']) {
+            *line = line.replace(['\n', '\r'], " ");
+            validation
+                .errors
+                .push(format!("line breaks are not allowed in: {line}"));
+        }
+    }
     lines.extend(used_models.iter().map(|m| m.card.clone()));
+    let directive_errors = directives::check(directives);
+    if directive_errors.is_empty() {
+        let text = directives.trim_end();
+        if !text.is_empty() {
+            lines.push(text.to_string());
+        }
+    }
+    validation.errors.extend(directive_errors);
     lines.push(".end".to_string());
 
     for &(cid, pidx, _) in &map.unconnected_pins {
@@ -244,7 +266,7 @@ fn resolve_model<'a>(
 /// letters are ignored, matching SPICE's own value parser.
 pub fn parse_value(raw: &str) -> Option<f64> {
     let s = raw.trim().replace(['µ', 'μ'], "u");
-    if s.is_empty() {
+    if s.is_empty() || s.contains(['\n', '\r']) {
         return None;
     }
     let lower = s.to_ascii_lowercase();
@@ -485,6 +507,7 @@ mod tests {
                 "{text} → {got}"
             );
         }
+        assert_eq!(parse_value("1k\n.control"), None);
         assert_eq!(parse_value("1x"), None);
         assert_eq!(parse_value(""), None);
         assert_eq!(parse_value("  "), None);
@@ -663,10 +686,76 @@ mod tests {
         let mut store = ModelStore::default();
         store.save(None, card).unwrap();
         store.save(None, ".model Unused D(IS=1n)").unwrap();
-        let netlist = generate_with(&s, &store);
+        let netlist = generate_with(&s, &store, "");
         assert!(!netlist.validation.has_errors(), "{:?}", netlist.validation);
         assert!(netlist.text.contains(card), "{}", netlist.text);
         assert!(!netlist.text.contains("Unused"), "{}", netlist.text);
+    }
+
+    #[test]
+    fn directives_go_between_models_and_analyses() {
+        let (s, ..) = diode_chain();
+        let directives = "* helps convergence\n\n.options reltol=1e-4\n+ abstol=1p\n";
+        let netlist = generate_with(&s, &ModelStore::default(), directives);
+        assert_eq!(netlist.validation, Validation::default());
+        let analyses = Analyses {
+            op: true,
+            ..Default::default()
+        };
+        let card = &models::builtin("1N4148").unwrap().card;
+        let tail = format!("{card}\n{}\n", directives.trim_end());
+        assert!(
+            netlist.run_deck(".op").contains(&format!("{tail}.op\n")),
+            "{}",
+            netlist.text
+        );
+        let preview = netlist.with_analyses(&analyses).text;
+        assert!(
+            preview.ends_with(&format!("{tail}.op\n.tran 1u 10m uic\n.end\n")),
+            "{preview}"
+        );
+    }
+
+    #[test]
+    fn refused_directives_are_errors_and_left_out() {
+        let (s, ..) = diode_chain();
+        let netlist = generate_with(
+            &s,
+            &ModelStore::default(),
+            ".temp 50\n.control\nshell ls\n.endc",
+        );
+        assert!(netlist.validation.has_errors());
+        assert_eq!(netlist.text, generate(&s).text);
+    }
+
+    #[test]
+    fn line_breaks_cannot_add_deck_lines() {
+        let inject = "1\n.control\nshell ls\n.endc".to_string();
+        type Edit = fn(&mut Component, String);
+        let edits: [Edit; 5] = [
+            |c, x| c.value = x,
+            |c, x| c.value = format!("DC {x}"),
+            |c, x| c.ac_amplitude = x,
+            |c, x| c.designator = x,
+            |c, x| {
+                c.waveform = Some(Waveform::Sin(SinParams {
+                    freq: x,
+                    ..Default::default()
+                }))
+            },
+        ];
+        for (i, edit) in edits.into_iter().enumerate() {
+            let mut s = rc_lowpass();
+            let v1 = s.components()[0].id;
+            edit(s.component_mut(v1).unwrap(), inject.clone());
+            let netlist = generate(&s);
+            assert!(netlist.validation.has_errors(), "edit {i}");
+            assert!(
+                !netlist.text.lines().any(|l| l.starts_with(".control")),
+                "edit {i}: {}",
+                netlist.text
+            );
+        }
     }
 
     #[test]
@@ -679,7 +768,7 @@ mod tests {
         s.component_mut(id).unwrap().model = "Power".into();
         let mut store = ModelStore::default();
         store.save(None, ".model Power VDMOS(Vto=3 Kp=20)").unwrap();
-        let text = generate_with(&s, &store).text;
+        let text = generate_with(&s, &store, "").text;
         assert!(text.contains("\nM1 d g 0 Power M=1\n"), "{text}");
     }
 

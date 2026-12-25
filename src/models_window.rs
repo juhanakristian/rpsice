@@ -3,14 +3,10 @@
 use rspice::models::{DeviceModel, ModelStore, builtins};
 use rspice::schematic::Schematic;
 
+use crate::multiline;
+
 /// Starting text of a new model.
 const NEW_CARD: &str = ".model MyDiode D(IS=1n RS=1)";
-
-/// Id of the card text editor. Enter adds a line there, so other windows
-/// must not take it as "OK".
-pub fn card_editor_id() -> egui::Id {
-    egui::Id::new("model_card_editor")
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Selection {
@@ -178,7 +174,7 @@ impl ModelsWindow {
             .show(ui, |ui| {
                 ui.add(
                     egui::TextEdit::multiline(&mut self.draft)
-                        .id(card_editor_id())
+                        .id(multiline::id(multiline::MODEL_CARD))
                         .code_editor()
                         .desired_rows(8)
                         .desired_width(420.0),

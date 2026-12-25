@@ -2,6 +2,7 @@ mod app;
 mod editor;
 mod format;
 mod models_window;
+mod multiline;
 
 fn main() -> eframe::Result<()> {
     tracing_subscriber::fmt::init();

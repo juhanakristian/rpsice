@@ -51,7 +51,11 @@ cargo run --release
    project.
 5. **Simulate** — open **Simulate → Configure analyses…** and enable any of
    OP, TRAN, AC and DC sweep. **Run** executes one ngspice process per enabled
-   analysis, in parallel, with live console output and Cancel.
+   analysis, in parallel, with live console output and Cancel. The same dialog
+   takes extra SPICE directives (`.options`, `.ic`, `.nodeset`, `.temp`,
+   `.param`, `.func`, `.global`, `.save`), for example to help a circuit
+   converge. Others are refused, because ngspice can run shell commands from
+   `.control` blocks and included files.
 6. **Inspect** — each analysis gets its own results tab. Tick node variables
    to plot them; AC tabs have a log-frequency axis and a magnitude/phase
    toggle; OP renders a node-voltage and branch-current table. Enable
