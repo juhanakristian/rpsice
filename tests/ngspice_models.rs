@@ -316,3 +316,42 @@ fn inverting_amplifier_example_has_a_gain_of_minus_ten() {
         assert!((o + 10.0 * i).abs() < 1e-3, "{i} -> {o}");
     }
 }
+
+/// The same amplifier overdriven: the output stops at the op-amp's limits.
+#[test]
+fn op_amp_output_clips_at_its_limits() {
+    if !ngspice_available() {
+        eprintln!("skipping op_amp_output_clips_at_its_limits: ngspice not installed");
+        return;
+    }
+    let mut project =
+        rspice::project::from_json(include_str!("../examples/inverting_amplifier.json")).unwrap();
+    let id = |kind| {
+        let mut parts = project.schematic.components().iter();
+        parts.find(|c| c.kind == kind).unwrap().id
+    };
+    let (source, op_amp) = (id(ComponentKind::VoltageSource), id(ComponentKind::OpAmp));
+    project.schematic.component_mut(source).unwrap().waveform = Some(Waveform::Sin(SinParams {
+        amplitude: "2".into(),
+        ..Default::default()
+    }));
+    for (low, high) in [(-12.0, 12.0), (0.0, 5.0)] {
+        let u = project.schematic.component_mut(op_amp).unwrap();
+        (u.output_min, u.output_max) = (low.to_string(), high.to_string());
+        let netlist = generate(&project.schematic);
+        assert!(netlist.validation.is_clean(), "{:?}", netlist.validation);
+        let raw = run(&netlist.run_deck(".tran 5u 3m"));
+        let out = raw.real_series("v(out)").expect("v(out)");
+        let max = out.iter().copied().fold(f64::MIN, f64::max);
+        let min = out.iter().copied().fold(f64::MAX, f64::min);
+        assert!((max - high).abs() < 0.01, "{low}..{high}: max {max}");
+        assert!((min - low).abs() < 0.01, "{low}..{high}: min {min}");
+    }
+
+    // Within the limits the small-signal gain is unaffected.
+    let u = project.schematic.component_mut(op_amp).unwrap();
+    (u.output_min, u.output_max) = ("-12".into(), "12".into());
+    let raw = run(&generate(&project.schematic).run_deck(".ac dec 5 10 1k"));
+    let gain = raw.magnitude_series("v(out)").expect("v(out)");
+    assert!(gain.iter().all(|g| (g - 10.0).abs() < 0.01), "{gain:?}");
+}

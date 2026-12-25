@@ -144,6 +144,8 @@ struct EditDialog {
     show_value: bool,
     source: Option<SourceEdit>,
     device: Option<DeviceEdit>,
+    /// Lowest and highest output voltage of an op-amp.
+    output_limits: Option<[String; 2]>,
     first_frame: bool,
 }
 
@@ -799,6 +801,8 @@ impl Editor {
                     show_value: c.kind.has_value(),
                     source: c.kind.is_source().then(|| SourceEdit::from_component(c)),
                     device: c.kind.is_nonlinear().then(|| DeviceEdit::from_component(c)),
+                    output_limits: (c.kind == ComponentKind::OpAmp)
+                        .then(|| [c.output_min.clone(), c.output_max.clone()]),
                     first_frame: true,
                 });
             } else if let Some(id) = self.label_at(world, 0.8)
@@ -1191,6 +1195,7 @@ impl Editor {
             show_value: false,
             source: None,
             device: Some(DeviceEdit::from_component(c)),
+            output_limits: None,
             first_frame: false,
         });
     }
@@ -1206,11 +1211,6 @@ impl Editor {
     }
 
     fn edit_dialog(&mut self, ctx: &egui::Context, models: &ModelStore) {
-        let is_op_amp = self
-            .dialog
-            .as_ref()
-            .and_then(|dlg| self.schematic.component(dlg.id))
-            .is_some_and(|c| c.kind == ComponentKind::OpAmp);
         let Some(dlg) = &mut self.dialog else { return };
         let EditDialog {
             designator,
@@ -1218,6 +1218,7 @@ impl Editor {
             show_value,
             source,
             device,
+            output_limits,
             first_frame,
             ..
         } = dlg;
@@ -1239,7 +1240,11 @@ impl Editor {
                     None => {
                         if *show_value {
                             ui.horizontal(|ui| {
-                                ui.label(if is_op_amp { "Gain" } else { "Value" });
+                                ui.label(if output_limits.is_some() {
+                                    "Gain"
+                                } else {
+                                    "Value"
+                                });
                                 let edit = ui.text_edit_singleline(value);
                                 if *first_frame {
                                     edit.request_focus();
@@ -1314,6 +1319,11 @@ impl Editor {
                         param_row(ui, "Area", &mut dev.area);
                     }
                 }
+                if let Some([min, max]) = output_limits {
+                    param_row(ui, "Lowest output (V)", min);
+                    param_row(ui, "Highest output (V)", max);
+                    ui.weak("Leave both empty for an unlimited output.");
+                }
                 *first_frame = false;
                 ui.horizontal(|ui| {
                     if ui.button("OK").clicked() || enter {
@@ -1360,6 +1370,10 @@ impl Editor {
             updated.width = dev.width.trim().to_string();
             updated.length = dev.length.trim().to_string();
             updated.multiplier = dev.multiplier.trim().to_string();
+        }
+        if let Some([min, max]) = dlg.output_limits {
+            updated.output_min = min.trim().to_string();
+            updated.output_max = max.trim().to_string();
         }
         if *current == updated {
             return;
@@ -1906,6 +1920,7 @@ mod undo_tests {
             show_value: true,
             source: None,
             device: None,
+            output_limits: None,
             first_frame: false,
         };
 
@@ -1965,6 +1980,26 @@ mod undo_tests {
     }
 
     #[test]
+    fn op_amp_limits_are_applied_and_undoable() {
+        let mut e = Editor::default();
+        let id = e.schematic.add_component(ComponentKind::OpAmp, (0, 0));
+        e.apply_edit_dialog(EditDialog {
+            id,
+            designator: "U1".to_string(),
+            value: "50k".to_string(),
+            show_value: true,
+            source: None,
+            device: None,
+            output_limits: Some(["0".to_string(), " 5 ".to_string()]),
+            first_frame: false,
+        });
+        let u = e.schematic.component(id).unwrap();
+        assert_eq!([&u.value, &u.output_min, &u.output_max], ["50k", "0", "5"]);
+        e.undo();
+        assert!(e.schematic.component(id).unwrap().output_max.is_empty());
+    }
+
+    #[test]
     fn device_edits_are_undoable() {
         let mut e = Editor::default();
         let id = e.schematic.add_component(ComponentKind::Nmos, (0, 0));
@@ -1976,6 +2011,7 @@ mod undo_tests {
             show_value: false,
             source: None,
             device: Some(device),
+            output_limits: None,
             first_frame: false,
         };
         e.apply_edit_dialog(dialog(DeviceEdit::from_component(&original)));

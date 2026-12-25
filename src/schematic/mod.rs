@@ -31,7 +31,7 @@ pub enum ComponentKind {
     Pnp,
     Nmos,
     Pmos,
-    /// Ideal op-amp: a fixed gain, no supply pins and no output limits.
+    /// Ideal op-amp: a fixed gain, optional output limits, no supply pins.
     OpAmp,
     Ground,
 }
@@ -338,6 +338,11 @@ pub struct Component {
     pub length: String,
     #[serde(default = "default_multiplicity")]
     pub multiplier: String,
+    /// Lowest and highest op-amp output voltage; both empty means unlimited.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_min: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_max: String,
     pub pos: GridPos,
     pub rotation: Rotation,
 }
@@ -377,6 +382,8 @@ impl Component {
             width: default_width(),
             length: default_length(),
             multiplier: default_multiplicity(),
+            output_min: String::new(),
+            output_max: String::new(),
             pos,
             rotation: Rotation::R0,
         }
@@ -409,7 +416,12 @@ impl Component {
             return self.model.clone();
         }
         if self.kind == ComponentKind::OpAmp {
-            return format!("gain {}", self.value);
+            let (min, max) = (self.output_min.trim(), self.output_max.trim());
+            return if min.is_empty() && max.is_empty() {
+                format!("gain {}", self.value)
+            } else {
+                format!("{min} to {}", with_unit(max, "V"))
+            };
         }
         let unit = if self.kind == ComponentKind::CurrentSource {
             "A"
@@ -852,8 +864,10 @@ mod caption_tests {
         assert_eq!(q.caption(), "2N3904");
         let r = Component::new(2, ComponentKind::Resistor, "R1", (0, 0));
         assert_eq!(r.caption(), "1k");
-        let u = Component::new(3, ComponentKind::OpAmp, "U1", (0, 0));
+        let mut u = Component::new(3, ComponentKind::OpAmp, "U1", (0, 0));
         assert_eq!(u.caption(), "gain 100k");
+        (u.output_min, u.output_max) = ("-12".into(), "12".into());
+        assert_eq!(u.caption(), "-12 to 12V");
     }
 }
 

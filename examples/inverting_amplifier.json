@@ -46,6 +46,8 @@
         "designator": "U1",
         "value": "100k",
         "waveform": null,
+        "output_min": "-12",
+        "output_max": "12",
         "ac_amplitude": "1",
         "pos": [44, 20],
         "rotation": "R0"

@@ -85,8 +85,9 @@ MOSFET switch drives a 2N7000 with a 5 V pulse, pulling `out` from 12 V to
 nearly 0 V.
 
 The op-amp is ideal: it amplifies the difference between its inputs by a fixed
-gain (100k unless you change it), has no supply pins, and its output voltage is
-not limited, so it needs negative feedback to give realistic results.
+gain (100k unless you change it) and has no supply pins. Double-click it to set
+its lowest and highest output voltage, which stand in for the supply; leave them
+empty and the output is unlimited.
 
 ## Acceptance walkthrough
 

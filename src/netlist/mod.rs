@@ -241,16 +241,38 @@ fn device_line(c: &Component, nodes: &[&str], vdmos: bool, validation: &mut Vali
 }
 
 /// An ideal op-amp is a voltage-controlled voltage source from its inputs to
-/// ground.
+/// ground. With output limits it follows a tanh curve, which has the full
+/// gain mid-range and flattens towards the limits without corners that would
+/// upset the solver.
 fn op_amp_line(c: &Component, nodes: &[&str], validation: &mut Validation) -> String {
+    let (inverting, non_inverting, output) = (nodes[0], nodes[1], nodes[2]);
     let gain = c.value.trim();
-    if parse_value(gain).is_none_or(|g| g <= 0.0) {
+    let gain_value = parse_value(gain).filter(|g| *g > 0.0);
+    if gain_value.is_none() {
         validation.errors.push(format!(
             "{}: invalid gain '{gain}': use a positive number",
             c.designator
         ));
     }
-    let (inverting, non_inverting, output) = (nodes[0], nodes[1], nodes[2]);
+
+    let (min, max) = (c.output_min.trim(), c.output_max.trim());
+    if !(min.is_empty() && max.is_empty()) {
+        match (parse_value(min), parse_value(max)) {
+            (Some(min), Some(max)) if min < max => {
+                let (middle, half) = ((min + max) / 2.0, (max - min) / 2.0);
+                let gain = gain_value.unwrap_or(1.0);
+                return format!(
+                    "B{} {output} 0 V={middle}+{half}*tanh({gain}*V({non_inverting},{inverting})/{half})",
+                    c.designator
+                );
+            }
+            _ => validation.errors.push(format!(
+                "{}: invalid output limits '{min}' to '{max}': use two voltages, lowest \
+                 first, or leave both empty",
+                c.designator
+            )),
+        }
+    }
     format!(
         "E{} {output} 0 {non_inverting} {inverting} {gain}",
         c.designator
@@ -809,6 +831,41 @@ mod tests {
             assert!(
                 errors.iter().any(|e| e.starts_with("U1: invalid gain")),
                 "{errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn op_amp_output_limits() {
+        let mut s = Schematic::new();
+        let id = s.add_component(ComponentKind::OpAmp, (0, 0));
+        s.add_label("minus", (-3, -1));
+        s.add_label("plus", (-3, 1));
+        s.add_label("out", (3, 0));
+        let mut limited = |min: &str, max: &str| {
+            let u = s.component_mut(id).unwrap();
+            (u.output_min, u.output_max) = (min.into(), max.into());
+            generate(&s)
+        };
+        let text = limited("-12", "12").text;
+        assert!(
+            text.contains("\nBU1 out 0 V=0+12*tanh(100000*V(plus,minus)/12)\n"),
+            "{text}"
+        );
+        let text = limited("0", "5").text;
+        assert!(text.contains("V=2.5+2.5*tanh("), "{text}");
+
+        for (min, max) in [
+            ("", "12"),
+            ("-12", ""),
+            ("5", "5"),
+            ("12", "-12"),
+            ("a", "b"),
+        ] {
+            let errors = limited(min, max).validation.errors;
+            assert!(
+                errors.iter().any(|e| e.contains("invalid output limits")),
+                "{min} {max}: {errors:?}"
             );
         }
     }
