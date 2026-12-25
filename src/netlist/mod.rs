@@ -117,26 +117,13 @@ pub fn generate(s: &Schematic) -> Netlist {
         let nodes: Vec<&str> = (0..c.kind.pins().len())
             .map(|i| pin_net.get(&(c.id, i)).copied().unwrap_or("?"))
             .collect();
-        let nodes = nodes.join(" ");
-        if c.kind == ComponentKind::Diode {
+        if c.kind.is_nonlinear() {
             if let Some(model) = resolve_model(c, &mut validation)
                 && !used_models.contains(&model)
             {
                 used_models.push(model);
             }
-            let area = c.area.trim();
-            if parse_value(area).is_none_or(|a| a <= 0.0) {
-                validation.errors.push(format!(
-                    "{}: invalid area '{area}': use a positive number",
-                    c.designator
-                ));
-            }
-            // ngspice rejects a positional area on diodes.
-            lines.push(format!(
-                "{} {nodes} {} area={area}",
-                c.designator,
-                c.model.trim()
-            ));
+            lines.push(device_line(c, &nodes, &mut validation));
             continue;
         }
         let base_value = c.spice_value();
@@ -162,7 +149,7 @@ pub fn generate(s: &Schematic) -> Netlist {
             }
             value = format!("{base_value} AC {ac}");
         }
-        lines.push(format!("{} {nodes} {value}", c.designator));
+        lines.push(format!("{} {} {value}", c.designator, nodes.join(" ")));
     }
     lines.extend(used_models.iter().map(|m| m.card.clone()));
     lines.push(".end".to_string());
@@ -181,6 +168,37 @@ pub fn generate(s: &Schematic) -> Netlist {
         text: lines.join("\n") + "\n",
         validation,
     }
+}
+
+/// Netlist line of a diode, BJT or MOSFET, reporting bad instance
+/// parameters. `nodes` are in [`ComponentKind::pin_names`] order.
+fn device_line(c: &Component, nodes: &[&str], validation: &mut Validation) -> String {
+    let mut nodes = nodes.to_vec();
+    let params = match c.kind {
+        ComponentKind::Nmos | ComponentKind::Pmos => {
+            // Discrete parts have three pins: the bulk is tied to the source.
+            nodes.push(nodes[2]);
+            vec![
+                ("W", "width", &c.width),
+                ("L", "length", &c.length),
+                ("M", "multiplier", &c.multiplier),
+            ]
+        }
+        // Always named: ngspice rejects a positional area on diodes.
+        _ => vec![("area", "area", &c.area)],
+    };
+    let mut line = format!("{} {} {}", c.designator, nodes.join(" "), c.model.trim());
+    for (key, label, value) in params {
+        let value = value.trim();
+        if parse_value(value).is_none_or(|v| v <= 0.0) {
+            validation.errors.push(format!(
+                "{}: invalid {label} '{value}': use a positive number",
+                c.designator
+            ));
+        }
+        line.push_str(&format!(" {key}={value}"));
+    }
+    line
 }
 
 /// Find the model a device refers to, reporting a missing, unknown or
@@ -571,6 +589,78 @@ mod tests {
             netlist
                 .run_deck(".op")
                 .starts_with(&format!("{circuit}.op\n"))
+        );
+    }
+
+    #[test]
+    fn transistors_emit_pins_in_spice_order() {
+        let mut s = Schematic::new();
+        for (i, kind) in [
+            ComponentKind::Npn,
+            ComponentKind::Pnp,
+            ComponentKind::Nmos,
+            ComponentKind::Pmos,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            // Pins at the top (C/D), left (B/G) and bottom (E/S).
+            let x = i as i32 * 10;
+            s.add_component(kind, (x, 0));
+            s.add_label(format!("top{i}"), (x, -3));
+            s.add_label(format!("left{i}"), (x - 3, 0));
+            s.add_component(ComponentKind::Ground, (x, 3));
+        }
+        let m1 = s.components()[4].id;
+        let m = s.component_mut(m1).unwrap();
+        (m.width, m.length, m.multiplier) = ("200u".into(), "50u".into(), "2".into());
+
+        let netlist = generate(&s);
+        assert!(!netlist.validation.has_errors(), "{:?}", netlist.validation);
+        let card = |name| &models::builtin(name).unwrap().card;
+        assert_eq!(
+            netlist.text,
+            format!(
+                "* rspice netlist\n\
+                 Q1 top0 left0 0 2N3904 area=1\n\
+                 Q2 top1 left1 0 2N3906 area=1\n\
+                 M1 top2 left2 0 0 2N7000 W=200u L=50u M=2\n\
+                 M2 top3 left3 0 0 IRF9540 W=100u L=100u M=1\n\
+                 {}\n{}\n{}\n{}\n.end\n",
+                card("2N3904"),
+                card("2N3906"),
+                card("2N7000"),
+                card("IRF9540"),
+            )
+        );
+    }
+
+    #[test]
+    fn mosfet_bulk_follows_an_ungrounded_source() {
+        let mut s = Schematic::new();
+        s.add_component(ComponentKind::Nmos, (0, 0));
+        s.add_label("src", (0, 3));
+        let text = generate(&s).text;
+        assert!(text.contains(" src src 2N7000 "), "{text}");
+    }
+
+    #[test]
+    fn transistor_parameter_problems_are_errors() {
+        let mut s = Schematic::new();
+        s.add_component(ComponentKind::Ground, (0, 3));
+        let id = s.add_component(ComponentKind::Nmos, (0, 0));
+        let m = s.component_mut(id).unwrap();
+        m.model = "IRF9540".into();
+        (m.width, m.length, m.multiplier) = ("0".into(), "x".into(), String::new());
+        let errors = generate(&s).validation.errors;
+        assert_eq!(
+            errors,
+            [
+                "M1: model 'IRF9540' is for a different device type (P-channel MOSFET)",
+                "M1: invalid width '0': use a positive number",
+                "M1: invalid length 'x': use a positive number",
+                "M1: invalid multiplier '': use a positive number",
+            ]
         );
     }
 

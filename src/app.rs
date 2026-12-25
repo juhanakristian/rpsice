@@ -55,6 +55,16 @@ const EXAMPLES: &[Example] = &[
         json: include_str!("../examples/bridge_rectifier.json"),
         ac: false,
     },
+    Example {
+        name: "Common-emitter amplifier",
+        json: include_str!("../examples/common_emitter.json"),
+        ac: true,
+    },
+    Example {
+        name: "MOSFET switch",
+        json: include_str!("../examples/mosfet_switch.json"),
+        ac: false,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,7 +290,7 @@ impl RspiceApp {
 
         self.op_overlay = None;
         self.runs.clear();
-        self.active_run = Some(0);
+        self.active_run = Some(initial_tab(&kinds));
         let project = self.current_project();
         for kind in &kinds {
             let deck = netlist.run_deck(&kind.spice_line(&self.analyses));
@@ -738,12 +748,14 @@ impl eframe::App for RspiceApp {
                         .color(ERROR_COLOR),
                     );
                 }
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(egui::RichText::new(&preview.text).monospace())
-                            .selectable(true),
-                    );
-                });
+                egui::ScrollArea::vertical()
+                    .id_salt("netlist_preview")
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(egui::RichText::new(&preview.text).monospace())
+                                .selectable(true),
+                        );
+                    });
             });
 
         // --- Central schematic canvas ---
@@ -822,6 +834,15 @@ fn status_label(status: SimStatus) -> &'static str {
         SimStatus::Failed => "failed",
         SimStatus::Cancelled => "cancelled",
     }
+}
+
+/// Tab to show when a run starts: the first one with curves, as OP only has
+/// a table.
+fn initial_tab(kinds: &[AnalysisKind]) -> usize {
+    kinds
+        .iter()
+        .position(|&kind| kind != AnalysisKind::Op)
+        .unwrap_or(0)
 }
 
 fn run_tab_ui(ui: &mut egui::Ui, tab: &mut RunTab) {
@@ -924,7 +945,7 @@ fn plot_results(
         .filter_map(|(i, &value)| plot_x(kind, value).map(|px| (i, px)))
         .collect();
 
-    let mut plot = egui_plot::Plot::new("waveforms")
+    let mut plot = egui_plot::Plot::new(("waveforms", kind.title()))
         .height(280.0)
         .allow_drag(!cursors.enabled)
         .legend(egui_plot::Legend::default());
@@ -1055,23 +1076,25 @@ fn cursor_readout(
 }
 
 fn op_table(ui: &mut egui::Ui, raw: &RawFile) {
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        egui::Grid::new("op_results").striped(true).show(ui, |ui| {
-            ui.strong("Variable");
-            ui.strong("Kind");
-            ui.strong("Value");
-            ui.end_row();
-            for (i, var) in raw.variables.iter().enumerate() {
-                let Some(value) = raw.data.get(i).and_then(|column| column.first()) else {
-                    continue;
-                };
-                ui.label(&var.name);
-                ui.label(&var.kind);
-                ui.label(format!("{:.6e}", value.real()));
+    egui::ScrollArea::vertical()
+        .id_salt("op_table")
+        .show(ui, |ui| {
+            egui::Grid::new("op_results").striped(true).show(ui, |ui| {
+                ui.strong("Variable");
+                ui.strong("Kind");
+                ui.strong("Value");
                 ui.end_row();
-            }
+                for (i, var) in raw.variables.iter().enumerate() {
+                    let Some(value) = raw.data.get(i).and_then(|column| column.first()) else {
+                        continue;
+                    };
+                    ui.label(&var.name);
+                    ui.label(&var.kind);
+                    ui.label(format!("{:.6e}", value.real()));
+                    ui.end_row();
+                }
+            });
         });
-    });
 }
 
 fn param_row(ui: &mut egui::Ui, label: &str, value: &mut String) {
@@ -1219,12 +1242,69 @@ mod cursor_tests {
                 example.name
             );
             assert_eq!(app.analyses.ac.enabled, example.ac, "{}", example.name);
-            let stop = if example.name == "Bridge rectifier" {
-                "60m"
-            } else {
-                "10m"
+            let stop = match example.name {
+                "Bridge rectifier" => "60m",
+                "Common-emitter amplifier" => "5m",
+                "MOSFET switch" => "3m",
+                _ => "10m",
             };
             assert_eq!(app.analyses.tran.stop, stop, "{}", example.name);
+        }
+    }
+
+    #[test]
+    fn runs_open_on_the_first_tab_with_curves() {
+        use AnalysisKind::*;
+        assert_eq!(initial_tab(&[Op, Ac, Tran]), 1);
+        assert_eq!(initial_tab(&[Tran]), 0);
+        assert_eq!(initial_tab(&[Op]), 0);
+    }
+
+    /// egui paints a "First use of … ID" warning over widgets whose ids clash.
+    #[test]
+    fn result_tabs_have_no_id_clashes() {
+        let raw = RawFile::parse(
+            "Title: t\nPlotname: p\nNo. Variables: 2\nNo. Points: 2\nVariables:\n\
+             \t0\ttime\ttime\n\t1\tv(out)\tvoltage\nValues:\n\
+             0\t1\n\t2\n1\t2\n\t3\n",
+        )
+        .unwrap();
+        for kind in AnalysisKind::ALL {
+            let mut app = RspiceApp::default();
+            app.load_example(&EXAMPLES[0]);
+            app.runs.push(RunTab {
+                kind,
+                sim: SimHandle::new(),
+                results: Some(raw.clone()),
+                selected: vec![false, true],
+                ac_view: AcView::Magnitude,
+                cursors: Cursors {
+                    enabled: true,
+                    a: Some(0),
+                    b: Some(1),
+                },
+                project: app.current_project(),
+                picked_up: true,
+            });
+            app.active_run = Some(0);
+
+            let ctx = egui::Context::default();
+            ctx.options_mut(|o| o.warn_on_id_clash = true);
+            let mut frame = eframe::Frame::_new_kittest();
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1280.0, 800.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut frame));
+                output.textures_delta.clear(); // nothing uploads them here
+                let painted = format!("{:?}", output.shapes);
+                assert!(painted.contains("Netlist preview"));
+                assert!(!painted.contains("First use of"), "{}", kind.title());
+            }
         }
     }
 

@@ -145,6 +145,10 @@ impl ComponentKind {
     pub fn default_model(self) -> &'static str {
         match self {
             ComponentKind::Diode => "1N4148",
+            ComponentKind::Npn => "2N3904",
+            ComponentKind::Pnp => "2N3906",
+            ComponentKind::Nmos => "2N7000",
+            ComponentKind::Pmos => "IRF9540",
             _ => "",
         }
     }

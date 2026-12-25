@@ -1,0 +1,102 @@
+{
+  "format_version": 2,
+  "schematic": {
+    "components": [
+      {
+        "id": 0,
+        "kind": "VoltageSource",
+        "designator": "V1",
+        "value": "0",
+        "waveform": {
+          "Pulse": {
+            "initial": "0",
+            "pulsed": "5",
+            "delay": "100u",
+            "rise": "1u",
+            "fall": "1u",
+            "width": "500u",
+            "period": "1m"
+          }
+        },
+        "ac_amplitude": "1",
+        "pos": [22, 23],
+        "rotation": "R0"
+      },
+      {
+        "id": 1,
+        "kind": "VoltageSource",
+        "designator": "V2",
+        "value": "12",
+        "waveform": null,
+        "ac_amplitude": "",
+        "pos": [54, 15],
+        "rotation": "R0"
+      },
+      {
+        "id": 2,
+        "kind": "Resistor",
+        "designator": "R1",
+        "value": "100",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [29, 20],
+        "rotation": "R0"
+      },
+      {
+        "id": 3,
+        "kind": "Resistor",
+        "designator": "R2",
+        "value": "470",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [40, 12],
+        "rotation": "R90"
+      },
+      {
+        "id": 4,
+        "kind": "Nmos",
+        "designator": "M1",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "model": "2N7000",
+        "width": "100u",
+        "length": "100u",
+        "multiplier": "1",
+        "pos": [40, 20],
+        "rotation": "R0"
+      },
+      {
+        "id": 5,
+        "kind": "Ground",
+        "designator": "GND1",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [40, 28],
+        "rotation": "R0"
+      }
+    ],
+    "wires": [
+      { "id": 6, "start": [22, 20], "end": [26, 20] },
+      { "id": 7, "start": [32, 20], "end": [37, 20] },
+      { "id": 8, "start": [40, 15], "end": [40, 17] },
+      { "id": 9, "start": [40, 9], "end": [40, 7] },
+      { "id": 10, "start": [40, 7], "end": [54, 7] },
+      { "id": 11, "start": [54, 7], "end": [54, 12] },
+      { "id": 12, "start": [54, 18], "end": [54, 28] },
+      { "id": 13, "start": [22, 26], "end": [22, 28] },
+      { "id": 14, "start": [22, 28], "end": [40, 28] },
+      { "id": 15, "start": [40, 23], "end": [40, 28] },
+      { "id": 16, "start": [40, 28], "end": [54, 28] }
+    ],
+    "labels": [
+      { "id": 17, "name": "gate", "pos": [33, 20] },
+      { "id": 18, "name": "out", "pos": [40, 16] }
+    ],
+    "next_id": 19
+  },
+  "analyses": {
+    "tran": { "enabled": true, "step": "1u", "stop": "3m", "uic": false }
+  }
+}

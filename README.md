@@ -62,12 +62,17 @@ cargo run --release
    cursor, and **Reset view** restores the default view.
 
 **File → Examples** loads a voltage divider, an RC low-pass filter, an RLC
-resonator, or a bridge rectifier, each ready to run (AC is preset for the RC
-and RLC examples, and the nets are labelled `in`/`out` or `drive`/`out`).
+resonator, a bridge rectifier, a common-emitter amplifier, or a MOSFET switch,
+each ready to run with its analyses preset and the output net labelled `out`.
 
 The bridge rectifier turns a 10 V, 50 Hz sine into smoothed DC with four
 1N4007 diodes: run it and tick `v(out)` to see the capacitor hold the output
 near 8 V with a 100 Hz ripple. Remove `C1` to see the bare full-wave shape.
+
+The common-emitter amplifier biases a 2N3904 near mid-supply and amplifies a
+5 mV, 1 kHz sine about 150 times, inverted; the AC tab shows its passband. The
+MOSFET switch drives a 2N7000 with a 5 V pulse, pulling `out` from 12 V to
+nearly 0 V.
 
 ## Acceptance walkthrough
 

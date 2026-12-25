@@ -76,11 +76,27 @@ enum SourceKind {
     Pulse,
 }
 
-/// Model and instance parameters of a diode.
+/// Model and instance parameters of a non-linear device.
 struct DeviceEdit {
     kind: ComponentKind,
     model: String,
     area: String,
+    width: String,
+    length: String,
+    multiplier: String,
+}
+
+impl DeviceEdit {
+    fn from_component(c: &Component) -> Self {
+        Self {
+            kind: c.kind,
+            model: c.model.clone(),
+            area: c.area.clone(),
+            width: c.width.clone(),
+            length: c.length.clone(),
+            multiplier: c.multiplier.clone(),
+        }
+    }
 }
 
 /// Waveform editor state; keeps all three parameter sets so switching the
@@ -780,11 +796,7 @@ impl Editor {
                     value: c.value.clone(),
                     show_value: c.kind.has_value(),
                     source: c.kind.is_source().then(|| SourceEdit::from_component(c)),
-                    device: (c.kind == ComponentKind::Diode).then(|| DeviceEdit {
-                        kind: c.kind,
-                        model: c.model.clone(),
-                        area: c.area.clone(),
-                    }),
+                    device: c.kind.is_nonlinear().then(|| DeviceEdit::from_component(c)),
                     first_frame: true,
                 });
             } else if let Some(id) = self.label_at(world, 0.8)
@@ -1253,7 +1265,13 @@ impl Editor {
                                 }
                             });
                     });
-                    param_row(ui, "Area", &mut dev.area);
+                    if matches!(dev.kind, ComponentKind::Nmos | ComponentKind::Pmos) {
+                        param_row(ui, "Width (W)", &mut dev.width);
+                        param_row(ui, "Length (L)", &mut dev.length);
+                        param_row(ui, "Multiplier (M)", &mut dev.multiplier);
+                    } else {
+                        param_row(ui, "Area", &mut dev.area);
+                    }
                 }
                 *first_frame = false;
                 ui.horizontal(|ui| {
@@ -1281,45 +1299,33 @@ impl Editor {
         let Some(current) = self.schematic.component(dlg.id) else {
             return;
         };
+        let mut updated = current.clone();
         let designator = dlg.designator.trim();
-        let designator = if designator.is_empty() {
-            current.designator.clone()
-        } else {
-            designator.to_string()
-        };
-        let value = dlg.value.trim().to_string();
-        let (waveform, ac_amplitude) = match &dlg.source {
-            Some(src) => (
-                match src.kind {
-                    SourceKind::Dc => None,
-                    SourceKind::Sin => Some(Waveform::Sin(src.sin.clone())),
-                    SourceKind::Pulse => Some(Waveform::Pulse(src.pulse.clone())),
-                },
-                src.ac.trim().to_string(),
-            ),
-            None => (current.waveform.clone(), current.ac_amplitude.clone()),
-        };
-        let (model, area) = match &dlg.device {
-            Some(dev) => (dev.model.trim().to_string(), dev.area.trim().to_string()),
-            None => (current.model.clone(), current.area.clone()),
-        };
-        if current.designator == designator
-            && current.value == value
-            && current.waveform == waveform
-            && current.ac_amplitude == ac_amplitude
-            && current.model == model
-            && current.area == area
-        {
+        if !designator.is_empty() {
+            updated.designator = designator.to_string();
+        }
+        updated.value = dlg.value.trim().to_string();
+        if let Some(src) = dlg.source {
+            updated.waveform = match src.kind {
+                SourceKind::Dc => None,
+                SourceKind::Sin => Some(Waveform::Sin(src.sin)),
+                SourceKind::Pulse => Some(Waveform::Pulse(src.pulse)),
+            };
+            updated.ac_amplitude = src.ac.trim().to_string();
+        }
+        if let Some(dev) = dlg.device {
+            updated.model = dev.model.trim().to_string();
+            updated.area = dev.area.trim().to_string();
+            updated.width = dev.width.trim().to_string();
+            updated.length = dev.length.trim().to_string();
+            updated.multiplier = dev.multiplier.trim().to_string();
+        }
+        if *current == updated {
             return;
         }
         self.push_undo();
         if let Some(c) = self.schematic.component_mut(dlg.id) {
-            c.designator = designator;
-            c.value = value;
-            c.waveform = waveform;
-            c.ac_amplitude = ac_amplitude;
-            c.model = model;
-            c.area = area;
+            *c = updated;
         }
     }
 
@@ -1769,32 +1775,37 @@ mod undo_tests {
     }
 
     #[test]
-    fn diode_model_edit_is_undoable() {
+    fn device_edits_are_undoable() {
         let mut e = Editor::default();
-        let id = e.schematic.add_component(ComponentKind::Diode, (0, 0));
-        assert_eq!(e.schematic.component(id).unwrap().model, "1N4148");
-        let dialog = |model: &str, area: &str| EditDialog {
+        let id = e.schematic.add_component(ComponentKind::Nmos, (0, 0));
+        let original = e.schematic.component(id).unwrap().clone();
+        let dialog = |device: DeviceEdit| EditDialog {
             id,
-            designator: "D1".to_string(),
+            designator: "M1".to_string(),
             value: String::new(),
             show_value: false,
             source: None,
-            device: Some(DeviceEdit {
-                kind: ComponentKind::Diode,
-                model: model.to_string(),
-                area: area.to_string(),
-            }),
+            device: Some(device),
             first_frame: false,
         };
-        e.apply_edit_dialog(dialog("1N4148", "1"));
+        e.apply_edit_dialog(dialog(DeviceEdit::from_component(&original)));
         assert!(!e.can_undo());
 
-        e.apply_edit_dialog(dialog("1N4007", " 2 "));
+        e.apply_edit_dialog(dialog(DeviceEdit {
+            kind: ComponentKind::Nmos,
+            model: "IRF540".to_string(),
+            area: "3".to_string(),
+            width: " 200u ".to_string(),
+            length: "50u".to_string(),
+            multiplier: "2".to_string(),
+        }));
         let c = e.schematic.component(id).unwrap();
-        assert_eq!((c.model.as_str(), c.area.as_str()), ("1N4007", "2"));
+        assert_eq!(
+            [&c.model, &c.area, &c.width, &c.length, &c.multiplier],
+            ["IRF540", "3", "200u", "50u", "2"]
+        );
         e.undo();
-        let c = e.schematic.component(id).unwrap();
-        assert_eq!((c.model.as_str(), c.area.as_str()), ("1N4148", "1"));
+        assert_eq!(e.schematic.component(id), Some(&original));
     }
 
     #[test]

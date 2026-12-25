@@ -27,7 +27,7 @@
 + CJC=9.728p MJC=0.5776 VJC=0.75 FC=0.5 CJE=8.063p MJE=0.3677 VJE=0.75
 + TR=33.42n TF=179.3p ITF=0.4 VTF=4 XTF=6 RB=10)
 
-* --- N-channel MOSFETs ---
+* --- MOSFETs ---
 *
 * Simplified level-1 approximations: threshold, on-resistance and rough
 * capacitances only. They are scaled for the default instance size
@@ -40,3 +40,7 @@
 * Power switch, 100 V / 28 A, about 50 milliohm on-resistance.
 .model IRF540 NMOS(LEVEL=1 VTO=3 KP=20 LAMBDA=0.01 RD=35m RS=10m
 + CGSO=18u CGDO=1.2u CBD=500p PB=0.8)
+
+* P-channel power switch, 100 V / 19 A, about 0.12 ohm on-resistance.
+.model IRF9540 PMOS(LEVEL=1 VTO=-3 KP=10 LAMBDA=0.01 RD=80m RS=20m
++ CGSO=10.6u CGDO=2.4u CBD=500p PB=0.8)

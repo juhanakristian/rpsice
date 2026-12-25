@@ -358,6 +358,7 @@ mod tests {
                 ("2N3906", ModelKind::Pnp),
                 ("2N7000", ModelKind::Nmos),
                 ("IRF540", ModelKind::Nmos),
+                ("IRF9540", ModelKind::Pmos),
             ]
         );
         assert!(is_reserved("irf540"));
@@ -368,7 +369,8 @@ mod tests {
     fn default_models_exist_and_fit_their_device() {
         for kind in ComponentKind::ALL {
             let name = kind.default_model();
-            if !name.is_empty() {
+            assert_eq!(!name.is_empty(), kind.is_nonlinear(), "{kind:?}");
+            if kind.is_nonlinear() {
                 assert!(builtin(name).unwrap().kind.accepts(kind), "{kind:?}");
             }
         }

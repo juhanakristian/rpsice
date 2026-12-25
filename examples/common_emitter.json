@@ -1,0 +1,179 @@
+{
+  "format_version": 2,
+  "schematic": {
+    "components": [
+      {
+        "id": 0,
+        "kind": "VoltageSource",
+        "designator": "V1",
+        "value": "0",
+        "waveform": {
+          "Sin": {
+            "offset": "0",
+            "amplitude": "5m",
+            "freq": "1k",
+            "delay": "0",
+            "theta": "0"
+          }
+        },
+        "ac_amplitude": "1",
+        "pos": [20, 27],
+        "rotation": "R0"
+      },
+      {
+        "id": 1,
+        "kind": "VoltageSource",
+        "designator": "V2",
+        "value": "12",
+        "waveform": null,
+        "ac_amplitude": "",
+        "pos": [68, 20],
+        "rotation": "R0"
+      },
+      {
+        "id": 2,
+        "kind": "Resistor",
+        "designator": "R1",
+        "value": "47k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [36, 13],
+        "rotation": "R90"
+      },
+      {
+        "id": 3,
+        "kind": "Resistor",
+        "designator": "R2",
+        "value": "10k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [36, 30],
+        "rotation": "R90"
+      },
+      {
+        "id": 4,
+        "kind": "Resistor",
+        "designator": "R3",
+        "value": "4.7k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [44, 13],
+        "rotation": "R90"
+      },
+      {
+        "id": 5,
+        "kind": "Resistor",
+        "designator": "R4",
+        "value": "1k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [44, 30],
+        "rotation": "R90"
+      },
+      {
+        "id": 6,
+        "kind": "Resistor",
+        "designator": "R5",
+        "value": "10k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [58, 24],
+        "rotation": "R90"
+      },
+      {
+        "id": 7,
+        "kind": "Capacitor",
+        "designator": "C1",
+        "value": "10u",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [30, 22],
+        "rotation": "R0"
+      },
+      {
+        "id": 8,
+        "kind": "Capacitor",
+        "designator": "C2",
+        "value": "10u",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [51, 17],
+        "rotation": "R0"
+      },
+      {
+        "id": 9,
+        "kind": "Capacitor",
+        "designator": "C3",
+        "value": "100u",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [50, 30],
+        "rotation": "R90"
+      },
+      {
+        "id": 10,
+        "kind": "Npn",
+        "designator": "Q1",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "model": "2N3904",
+        "area": "1",
+        "pos": [44, 22],
+        "rotation": "R0"
+      },
+      {
+        "id": 11,
+        "kind": "Ground",
+        "designator": "GND1",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [44, 36],
+        "rotation": "R0"
+      }
+    ],
+    "wires": [
+      { "id": 12, "start": [20, 24], "end": [20, 22] },
+      { "id": 13, "start": [20, 22], "end": [27, 22] },
+      { "id": 14, "start": [33, 22], "end": [36, 22] },
+      { "id": 15, "start": [36, 22], "end": [41, 22] },
+      { "id": 16, "start": [36, 16], "end": [36, 22] },
+      { "id": 17, "start": [36, 22], "end": [36, 27] },
+      { "id": 18, "start": [44, 16], "end": [44, 17] },
+      { "id": 19, "start": [44, 17], "end": [44, 19] },
+      { "id": 20, "start": [44, 17], "end": [48, 17] },
+      { "id": 21, "start": [54, 17], "end": [58, 17] },
+      { "id": 22, "start": [58, 17], "end": [58, 21] },
+      { "id": 23, "start": [44, 25], "end": [44, 27] },
+      { "id": 24, "start": [44, 27], "end": [50, 27] },
+      { "id": 25, "start": [36, 10], "end": [36, 8] },
+      { "id": 26, "start": [44, 10], "end": [44, 8] },
+      { "id": 27, "start": [36, 8], "end": [44, 8] },
+      { "id": 28, "start": [44, 8], "end": [68, 8] },
+      { "id": 29, "start": [68, 8], "end": [68, 17] },
+      { "id": 30, "start": [20, 30], "end": [20, 36] },
+      { "id": 31, "start": [36, 33], "end": [36, 36] },
+      { "id": 32, "start": [44, 33], "end": [44, 36] },
+      { "id": 33, "start": [50, 33], "end": [50, 36] },
+      { "id": 34, "start": [58, 27], "end": [58, 36] },
+      { "id": 35, "start": [68, 23], "end": [68, 36] },
+      { "id": 36, "start": [20, 36], "end": [36, 36] },
+      { "id": 37, "start": [36, 36], "end": [44, 36] },
+      { "id": 38, "start": [44, 36], "end": [50, 36] },
+      { "id": 39, "start": [50, 36], "end": [58, 36] },
+      { "id": 40, "start": [58, 36], "end": [68, 36] }
+    ],
+    "labels": [
+      { "id": 41, "name": "in", "pos": [23, 22] },
+      { "id": 42, "name": "out", "pos": [56, 17] },
+      { "id": 43, "name": "vcc", "pos": [56, 8] }
+    ],
+    "next_id": 44
+  },
+  "analyses": {
+    "op": true,
+    "tran": { "enabled": true, "step": "5u", "stop": "5m", "uic": false },
+    "ac": { "enabled": true, "start": "1", "stop": "100meg" }
+  }
+}

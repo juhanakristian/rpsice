@@ -70,18 +70,21 @@ fn bundled_models_behave_like_their_devices() {
                 let beta = (5.0 - out.abs()) / 1e3 / 4.3e-6;
                 assert!((80.0..450.0).contains(&beta), "{name}: beta {beta}");
             }
-            ModelKind::Nmos => {
-                let switch = |gate: f64| {
+            ModelKind::Nmos | ModelKind::Pmos => {
+                let sign = if model.kind == ModelKind::Nmos { 1 } else { -1 };
+                let switch = |gate: i32| {
                     op_out(&format!(
-                        "V1 in 0 5\nVG g 0 {gate}\nRD in out 100\n\
-                         M1 out g 0 0 {name} W=100u L=100u\n{card}"
+                        "V1 in 0 {}\nVG g 0 {}\nRD in out 100\n\
+                         M1 out g 0 0 {name} W=100u L=100u M=1\n{card}",
+                        5 * sign,
+                        gate * sign
                     ))
+                    .abs()
                 };
-                assert!(switch(0.0) > 4.9, "{name} should be off");
-                let on = switch(10.0);
+                assert!(switch(0) > 4.9, "{name} should be off");
+                let on = switch(10);
                 assert!(on < 0.2, "{name} should be on: {on}");
             }
-            ModelKind::Pmos => panic!("{name}: add a P-channel check"),
         }
     }
 }
@@ -124,6 +127,15 @@ fn drawn_rectifier_passes_only_the_positive_half() {
     }
 }
 
+/// Run a bundled example with its own settings for `kind`.
+fn run_example(json: &str, kind: AnalysisKind) -> RawFile {
+    let project = rspice::project::from_json(json).unwrap();
+    assert!(project.analyses.enabled().contains(&kind));
+    let netlist = generate(&project.schematic);
+    assert!(netlist.validation.is_clean(), "{:?}", netlist.validation);
+    run(&netlist.run_deck(&kind.spice_line(&project.analyses)))
+}
+
 /// The bundled example, run with its own analysis settings.
 #[test]
 fn bridge_rectifier_example_gives_smoothed_full_wave_dc() {
@@ -131,11 +143,10 @@ fn bridge_rectifier_example_gives_smoothed_full_wave_dc() {
         eprintln!("skipping bridge_rectifier_example: ngspice not installed");
         return;
     }
-    let project =
-        rspice::project::from_json(include_str!("../examples/bridge_rectifier.json")).unwrap();
-    let netlist = generate(&project.schematic);
-    assert!(netlist.validation.is_clean(), "{:?}", netlist.validation);
-    let raw = run(&netlist.run_deck(&AnalysisKind::Tran.spice_line(&project.analyses)));
+    let raw = run_example(
+        include_str!("../examples/bridge_rectifier.json"),
+        AnalysisKind::Tran,
+    );
     let time = raw.x_values();
     let out = raw.real_series("v(out)").expect("v(out)");
 
@@ -156,6 +167,67 @@ fn bridge_rectifier_example_gives_smoothed_full_wave_dc() {
         assert!(
             (7.5..max - 0.3).contains(&min),
             "half cycle {half}: min {min}"
+        );
+    }
+}
+
+#[test]
+fn common_emitter_example_amplifies() {
+    if !ngspice_available() {
+        eprintln!("skipping common_emitter_example: ngspice not installed");
+        return;
+    }
+    let json = include_str!("../examples/common_emitter.json");
+
+    let op = run_example(json, AnalysisKind::Op).node_voltages();
+    println!("op: {op:?}");
+    // Biased in the active region: the collector sits mid-supply.
+    assert!(
+        op.values().any(|v| (4.0..8.0).contains(v)),
+        "no mid-supply collector: {op:?}"
+    );
+
+    let ac = run_example(json, AnalysisKind::Ac);
+    let freq = ac.x_values();
+    let gain = ac.magnitude_series("v(out)").expect("v(out)");
+    let at = |f: f64| gain[freq.iter().position(|&x| x >= f * 0.99).unwrap()];
+    println!("gain: {} {} {}", at(1.0), at(1e4), at(1e8));
+    assert!((100.0..250.0).contains(&at(1e4)), "midband {}", at(1e4));
+    assert!(at(1.0) < at(1e4) / 2.0 && at(1e8) < at(1e4) / 2.0);
+
+    let tran = run_example(json, AnalysisKind::Tran);
+    let out = tran.real_series("v(out)").expect("v(out)");
+    let input = tran.real_series("v(in)").expect("v(in)");
+    let max = out.iter().copied().fold(f64::MIN, f64::max);
+    let min = out.iter().copied().fold(f64::MAX, f64::min);
+    println!("tran: {min}..{max}");
+    assert!(max > 0.4 && min < -0.4, "{min}..{max}");
+    // Inverting: output and input swing in opposite directions.
+    let correlation: f64 = input.iter().zip(&out).map(|(a, b)| a * b).sum();
+    assert!(correlation < 0.0);
+}
+
+#[test]
+fn mosfet_switch_example_toggles() {
+    if !ngspice_available() {
+        eprintln!("skipping mosfet_switch_example: ngspice not installed");
+        return;
+    }
+    let raw = run_example(
+        include_str!("../examples/mosfet_switch.json"),
+        AnalysisKind::Tran,
+    );
+    let time = raw.x_values();
+    let gate = raw.real_series("v(gate)").expect("v(gate)");
+    let out = raw.real_series("v(out)").expect("v(out)");
+    let at = |series: &[f64], t: f64| series[time.iter().position(|&x| x >= t).unwrap()];
+    for cycle in 0..3 {
+        // Gate high from 0.1 ms to 0.6 ms of each 1 ms period.
+        let (on, off) = (cycle as f64 * 1e-3 + 4e-4, cycle as f64 * 1e-3 + 9e-4);
+        assert!(at(&gate, on) > 4.9 && at(&out, on) < 0.2, "cycle {cycle}");
+        assert!(
+            at(&gate, off) < 0.1 && at(&out, off) > 11.9,
+            "cycle {cycle}"
         );
     }
 }
