@@ -961,11 +961,13 @@ impl Editor {
                 else {
                     continue;
                 };
-                let (min, max) = component.bounds();
-                let anchor = self.world_to_screen(rect, (min.0 as f32, max.1 as f32 + 0.9));
+                // One line below the caption.
+                let [_, caption] = text_layout(component);
+                let anchor = self.world_to_screen(rect, caption.anchor)
+                    + Vec2::new(0.0, (caption.line + 1.0) * TEXT_LINE_PX);
                 painter.text(
                     anchor,
-                    egui::Align2::LEFT_TOP,
+                    caption.align,
                     format!("I={}A", crate::format::si(*value)),
                     font.clone(),
                     color,
@@ -1413,30 +1415,82 @@ impl Editor {
         }
 
         if !ghost && c.kind != ComponentKind::Ground {
-            let (min, max) = c.bounds();
             let font = egui::FontId::proportional(12.0);
-            painter.text(
-                self.world_to_screen(rect, (min.0 as f32, min.1 as f32 - 0.2)),
-                egui::Align2::LEFT_BOTTOM,
-                &c.designator,
-                font.clone(),
-                color,
-            );
-            let caption = if c.kind.is_nonlinear() {
-                &c.model
-            } else {
-                &c.value
-            };
-            if !caption.is_empty() {
-                painter.text(
-                    self.world_to_screen(rect, (min.0 as f32, max.1 as f32 + 0.3)),
-                    egui::Align2::LEFT_TOP,
-                    caption,
-                    font,
-                    color.gamma_multiply(0.8),
-                );
+            let texts = [
+                (c.designator.clone(), color),
+                (c.caption(), color.gamma_multiply(0.8)),
+            ];
+            for (slot, (text, color)) in text_layout(c).into_iter().zip(texts) {
+                let pos = self.world_to_screen(rect, slot.anchor)
+                    + Vec2::new(0.0, slot.line * TEXT_LINE_PX);
+                painter.text(pos, slot.align, text, font.clone(), color);
             }
         }
+    }
+}
+
+/// Height of one line of component text; it doesn't scale with zoom.
+const TEXT_LINE_PX: f32 = 14.0;
+
+/// Where a line of component text goes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TextSlot {
+    anchor: (f32, f32),
+    align: egui::Align2,
+    /// Vertical shift in text lines.
+    line: f32,
+}
+
+/// Places for the designator and caption, on sides of the symbol without
+/// pins so that wires don't run through the text.
+fn text_layout(c: &Component) -> [TextSlot; 2] {
+    use egui::Align2;
+    let slot = |anchor, align, line| TextSlot {
+        anchor,
+        align,
+        line,
+    };
+    let pos = (c.pos.0 as f32, c.pos.1 as f32);
+    let (min, max) = c.bounds();
+    let (left, top) = (min.0 as f32, min.1 as f32 - 0.2);
+    let bottom = max.1 as f32 + 0.3;
+
+    let pins = c.pin_positions();
+    let above = pins.iter().any(|p| p.0 == c.pos.0 && p.1 < c.pos.1);
+    let below = pins.iter().any(|p| p.0 == c.pos.0 && p.1 > c.pos.1);
+    let on_left = pins.iter().any(|p| p.1 == c.pos.1 && p.0 < c.pos.0);
+    let on_right = pins.iter().any(|p| p.1 == c.pos.1 && p.0 > c.pos.0);
+
+    // Half the width of the drawn body when its pins point up and down.
+    let side = match c.kind {
+        ComponentKind::Resistor
+        | ComponentKind::Capacitor
+        | ComponentKind::Inductor
+        | ComponentKind::Diode => 1.5,
+        _ => 2.4,
+    };
+    match (above, below) {
+        (false, false) => [
+            slot((left, top), Align2::LEFT_BOTTOM, 0.0),
+            slot((left, bottom), Align2::LEFT_TOP, 0.0),
+        ],
+        _ if !on_right => [
+            slot((pos.0 + side, pos.1), Align2::LEFT_BOTTOM, 0.0),
+            slot((pos.0 + side, pos.1), Align2::LEFT_TOP, 0.0),
+        ],
+        _ if !on_left => [
+            slot((pos.0 - side, pos.1), Align2::RIGHT_BOTTOM, 0.0),
+            slot((pos.0 - side, pos.1), Align2::RIGHT_TOP, 0.0),
+        ],
+        // Pins on three sides: stack both lines on the free one.
+        (true, _) => [
+            slot((left, bottom), Align2::LEFT_TOP, 0.0),
+            slot((left, bottom), Align2::LEFT_TOP, 1.0),
+        ],
+        (false, true) => [
+            slot((left, top), Align2::LEFT_BOTTOM, -1.0),
+            slot((left, top), Align2::LEFT_BOTTOM, 0.0),
+        ],
     }
 }
 
@@ -1772,6 +1826,31 @@ mod undo_tests {
         assert_eq!(e.schematic.component(id).unwrap().value, "1k");
         e.redo();
         assert_eq!(e.schematic.component(id).unwrap().value, "2k");
+    }
+
+    #[test]
+    fn component_text_avoids_the_sides_with_pins() {
+        for kind in ComponentKind::ALL {
+            if kind == ComponentKind::Ground {
+                continue;
+            }
+            let mut c = Component::new(0, kind, "X1", (0, 0));
+            for _ in 0..4 {
+                c.rotation = c.rotation.cw();
+                let pins = c.pin_positions();
+                for slot in text_layout(&c) {
+                    let (x, y) = slot.anchor;
+                    let clear = if y == 0.0 {
+                        // Beside the body: no pin on that side.
+                        pins.iter().all(|p| p.0 as f32 * x <= 0.0)
+                    } else {
+                        // Above or below: no pin on that side.
+                        pins.iter().all(|p| p.1 as f32 * y <= 0.0)
+                    };
+                    assert!(clear, "{kind:?} {:?} {slot:?}", c.rotation);
+                }
+            }
+        }
     }
 
     #[test]

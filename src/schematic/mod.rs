@@ -390,6 +390,38 @@ impl Component {
         }
     }
 
+    /// Text shown next to the symbol: the model of a non-linear device, a
+    /// short summary of a source's waveform, or the plain value.
+    pub fn caption(&self) -> String {
+        if self.kind.is_nonlinear() {
+            return self.model.clone();
+        }
+        let unit = if self.kind == ComponentKind::CurrentSource {
+            "A"
+        } else {
+            "V"
+        };
+        match &self.waveform {
+            Some(Waveform::Sin(p)) if self.kind.is_source() => {
+                let offset = match p.offset.trim() {
+                    "" | "0" => String::new(),
+                    offset => format!("{} + ", with_unit(offset, unit)),
+                };
+                format!(
+                    "{offset}{} {} sine",
+                    with_unit(&p.amplitude, unit),
+                    with_unit(&p.freq, "Hz")
+                )
+            }
+            Some(Waveform::Pulse(p)) if self.kind.is_source() => format!(
+                "{} to {} pulse",
+                p.initial.trim(),
+                with_unit(&p.pulsed, unit)
+            ),
+            _ => self.value.clone(),
+        }
+    }
+
     /// Absolute bounding box (min, max) in grid units.
     pub fn bounds(&self) -> (GridPos, GridPos) {
         let (min, max) = self.kind.bounds();
@@ -410,6 +442,19 @@ impl Component {
     pub fn contains_world_point(&self, p: (f32, f32)) -> bool {
         let (min, max) = self.bounds();
         p.0 >= min.0 as f32 && p.0 <= max.0 as f32 && p.1 >= min.1 as f32 && p.1 <= max.1 as f32
+    }
+}
+
+/// Append `unit` to a SPICE number unless it was typed with it.
+fn with_unit(value: &str, unit: &str) -> String {
+    let value = value.trim();
+    if value
+        .to_ascii_lowercase()
+        .ends_with(&unit.to_ascii_lowercase())
+    {
+        value.to_string()
+    } else {
+        format!("{value}{unit}")
     }
 }
 
@@ -756,6 +801,42 @@ mod tests {
         assert_eq!(all.len(), 2);
         let only_r = s.components_in_rect((-5.0, -5.0), (5.0, 5.0));
         assert_eq!(only_r, vec![r]);
+    }
+}
+
+#[cfg(test)]
+mod caption_tests {
+    use super::*;
+
+    #[test]
+    fn captions_describe_what_is_simulated() {
+        let mut v = Component::new(0, ComponentKind::VoltageSource, "V1", (0, 0));
+        v.value = "12".into();
+        assert_eq!(v.caption(), "12");
+
+        let mut sin = SinParams {
+            amplitude: "5m".into(),
+            ..Default::default()
+        };
+        v.waveform = Some(Waveform::Sin(sin.clone()));
+        assert_eq!(v.caption(), "5mV 1kHz sine");
+        sin.offset = "2.5".into();
+        sin.freq = "50Hz".into();
+        v.waveform = Some(Waveform::Sin(sin));
+        assert_eq!(v.caption(), "2.5V + 5mV 50Hz sine");
+
+        v.waveform = Some(Waveform::Pulse(PulseParams {
+            pulsed: "5".into(),
+            ..Default::default()
+        }));
+        assert_eq!(v.caption(), "0 to 5V pulse");
+        v.kind = ComponentKind::CurrentSource;
+        assert_eq!(v.caption(), "0 to 5A pulse");
+
+        let q = Component::new(1, ComponentKind::Npn, "Q1", (0, 0));
+        assert_eq!(q.caption(), "2N3904");
+        let r = Component::new(2, ComponentKind::Resistor, "R1", (0, 0));
+        assert_eq!(r.caption(), "1k");
     }
 }
 

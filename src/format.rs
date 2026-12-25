@@ -41,9 +41,42 @@ pub fn freq(exponent: f64) -> String {
     }
 }
 
+/// Grid lines for a log10-frequency axis: one per decade, plus 2 to 9 times
+/// each decade, which only become visible when zoomed in.
+pub fn decade_grid(bounds: (f64, f64)) -> Vec<egui_plot::GridMark> {
+    let (first, last) = (bounds.0.floor(), bounds.1.ceil());
+    if !(0.0..=100.0).contains(&(last - first)) {
+        return Vec::new();
+    }
+    (first as i32..=last as i32)
+        .flat_map(|decade| {
+            (1..=9).map(move |multiple| egui_plot::GridMark {
+                value: f64::from(decade) + f64::from(multiple).log10(),
+                step_size: if multiple == 1 { 1.0 } else { 0.05 },
+            })
+        })
+        // Labels of marks outside the plot would be drawn next to it.
+        .filter(|mark| (bounds.0..=bounds.1).contains(&mark.value))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decade_grid_marks_every_decade() {
+        let marks = decade_grid((-0.5, 2.5));
+        let decades: Vec<f64> = marks
+            .iter()
+            .filter(|m| m.step_size == 1.0)
+            .map(|m| m.value)
+            .collect();
+        assert_eq!(decades, [0.0, 1.0, 2.0]);
+        assert!(marks.iter().any(|m| freq(m.value) == "200Hz"));
+        assert!(decade_grid((-1e9, 1e9)).is_empty());
+        assert!(decade_grid((f64::NAN, 1.0)).is_empty());
+    }
 
     #[test]
     fn formats_engineering_prefixes() {

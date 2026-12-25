@@ -950,7 +950,16 @@ fn plot_results(
         .allow_drag(!cursors.enabled)
         .legend(egui_plot::Legend::default());
     if log_x {
-        plot = plot.x_axis_formatter(|mark, _| format::freq(mark.value));
+        plot = plot
+            .x_grid_spacer(|input| format::decade_grid(input.bounds))
+            .custom_x_axes(vec![
+                egui_plot::AxisHints::new_x()
+                    .label("Frequency (Hz)")
+                    // The unit is in the axis label, so decades fit closer
+                    // together than the default spacing allows.
+                    .label_spacing(28.0..=40.0)
+                    .formatter(|mark, _| format::si(10f64.powf(mark.value))),
+            ]);
     }
     let response = plot.show(ui, |plot_ui| {
         for (i, name) in names.iter().enumerate().skip(1) {
