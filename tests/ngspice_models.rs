@@ -298,3 +298,21 @@ fn directives_change_the_simulation() {
     let (cold, hot) = (peak(""), peak("* hot\n\n.options reltol=1e-4\n.temp 125\n"));
     assert!(hot > cold + 0.05, "{cold} {hot}");
 }
+
+#[test]
+fn inverting_amplifier_example_has_a_gain_of_minus_ten() {
+    if !ngspice_available() {
+        eprintln!("skipping inverting_amplifier_example: ngspice not installed");
+        return;
+    }
+    let raw = run_example(
+        include_str!("../examples/inverting_amplifier.json"),
+        AnalysisKind::Tran,
+    );
+    let input = raw.real_series("v(in)").expect("v(in)");
+    let out = raw.real_series("v(out)").expect("v(out)");
+    assert!(out.iter().copied().fold(f64::MIN, f64::max) > 0.99);
+    for (i, o) in input.iter().zip(&out) {
+        assert!((o + 10.0 * i).abs() < 1e-3, "{i} -> {o}");
+    }
+}

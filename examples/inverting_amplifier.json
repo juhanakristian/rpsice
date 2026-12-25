@@ -1,0 +1,101 @@
+{
+  "format_version": 2,
+  "schematic": {
+    "components": [
+      {
+        "id": 0,
+        "kind": "VoltageSource",
+        "designator": "V1",
+        "value": "0",
+        "waveform": {
+          "Sin": {
+            "offset": "0",
+            "amplitude": "100m",
+            "freq": "1k",
+            "delay": "0",
+            "theta": "0"
+          }
+        },
+        "ac_amplitude": "1",
+        "pos": [24, 23],
+        "rotation": "R0"
+      },
+      {
+        "id": 1,
+        "kind": "Resistor",
+        "designator": "R1",
+        "value": "1k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [33, 19],
+        "rotation": "R0"
+      },
+      {
+        "id": 2,
+        "kind": "Resistor",
+        "designator": "R2",
+        "value": "10k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [44, 13],
+        "rotation": "R0"
+      },
+      {
+        "id": 3,
+        "kind": "OpAmp",
+        "designator": "U1",
+        "value": "100k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [44, 20],
+        "rotation": "R0"
+      },
+      {
+        "id": 4,
+        "kind": "Resistor",
+        "designator": "R3",
+        "value": "10k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [56, 24],
+        "rotation": "R90"
+      },
+      {
+        "id": 5,
+        "kind": "Ground",
+        "designator": "GND1",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [41, 28],
+        "rotation": "R0"
+      }
+    ],
+    "wires": [
+      { "id": 6, "start": [24, 20], "end": [24, 19] },
+      { "id": 7, "start": [24, 19], "end": [30, 19] },
+      { "id": 8, "start": [36, 19], "end": [39, 19] },
+      { "id": 9, "start": [39, 19], "end": [41, 19] },
+      { "id": 10, "start": [39, 19], "end": [39, 13] },
+      { "id": 11, "start": [39, 13], "end": [41, 13] },
+      { "id": 12, "start": [47, 13], "end": [50, 13] },
+      { "id": 13, "start": [50, 13], "end": [50, 20] },
+      { "id": 14, "start": [47, 20], "end": [50, 20] },
+      { "id": 15, "start": [50, 20], "end": [56, 20] },
+      { "id": 16, "start": [56, 20], "end": [56, 21] },
+      { "id": 17, "start": [41, 21], "end": [41, 28] },
+      { "id": 18, "start": [24, 26], "end": [24, 28] },
+      { "id": 19, "start": [24, 28], "end": [41, 28] },
+      { "id": 20, "start": [41, 28], "end": [56, 28] },
+      { "id": 21, "start": [56, 28], "end": [56, 27] }
+    ],
+    "labels": [
+      { "id": 22, "name": "in", "pos": [27, 19] },
+      { "id": 23, "name": "out", "pos": [53, 20] }
+    ],
+    "next_id": 24
+  },
+  "analyses": {
+    "tran": { "enabled": true, "step": "5u", "stop": "5m", "uic": false }
+  }
+}

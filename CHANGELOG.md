@@ -2,6 +2,12 @@
 
 All notable changes to rspice are documented in this file.
 
+## [Unreleased]
+
+### Added
+
+- Ideal op-amp with adjustable gain, and an inverting amplifier example.
+
 ## [0.3.0] - 2026-12-25
 
 Non-linear circuits: diodes, transistors and device models.

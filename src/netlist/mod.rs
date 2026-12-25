@@ -139,6 +139,10 @@ pub fn generate_with(s: &Schematic, models: &ModelStore, directives: &str) -> Ne
             lines.push(device_line(c, &nodes, vdmos, &mut validation));
             continue;
         }
+        if c.kind == ComponentKind::OpAmp {
+            lines.push(op_amp_line(c, &nodes, &mut validation));
+            continue;
+        }
         let base_value = c.spice_value();
         let base_value = base_value.trim();
         if c.waveform.is_none() || !c.kind.is_source() {
@@ -234,6 +238,23 @@ fn device_line(c: &Component, nodes: &[&str], vdmos: bool, validation: &mut Vali
         line.push_str(&format!(" {key}={value}"));
     }
     line
+}
+
+/// An ideal op-amp is a voltage-controlled voltage source from its inputs to
+/// ground.
+fn op_amp_line(c: &Component, nodes: &[&str], validation: &mut Validation) -> String {
+    let gain = c.value.trim();
+    if parse_value(gain).is_none_or(|g| g <= 0.0) {
+        validation.errors.push(format!(
+            "{}: invalid gain '{gain}': use a positive number",
+            c.designator
+        ));
+    }
+    let (inverting, non_inverting, output) = (nodes[0], nodes[1], nodes[2]);
+    format!(
+        "E{} {output} 0 {non_inverting} {inverting} {gain}",
+        c.designator
+    )
 }
 
 /// Find the model a device refers to, reporting a missing, unknown or
@@ -770,6 +791,26 @@ mod tests {
         store.save(None, ".model Power VDMOS(Vto=3 Kp=20)").unwrap();
         let text = generate_with(&s, &store, "").text;
         assert!(text.contains("\nM1 d g 0 Power M=1\n"), "{text}");
+    }
+
+    #[test]
+    fn op_amps_become_controlled_sources() {
+        let mut s = Schematic::new();
+        let id = s.add_component(ComponentKind::OpAmp, (0, 0));
+        s.add_label("minus", (-3, -1));
+        s.add_label("plus", (-3, 1));
+        s.add_label("out", (3, 0));
+        let text = generate(&s).text;
+        assert!(text.contains("\nEU1 out 0 plus minus 100k\n"), "{text}");
+
+        for bad in ["", "0", "-5", "lots"] {
+            s.component_mut(id).unwrap().value = bad.into();
+            let errors = generate(&s).validation.errors;
+            assert!(
+                errors.iter().any(|e| e.starts_with("U1: invalid gain")),
+                "{errors:?}"
+            );
+        }
     }
 
     #[test]

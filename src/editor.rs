@@ -1206,6 +1206,11 @@ impl Editor {
     }
 
     fn edit_dialog(&mut self, ctx: &egui::Context, models: &ModelStore) {
+        let is_op_amp = self
+            .dialog
+            .as_ref()
+            .and_then(|dlg| self.schematic.component(dlg.id))
+            .is_some_and(|c| c.kind == ComponentKind::OpAmp);
         let Some(dlg) = &mut self.dialog else { return };
         let EditDialog {
             designator,
@@ -1234,7 +1239,7 @@ impl Editor {
                     None => {
                         if *show_value {
                             ui.horizontal(|ui| {
-                                ui.label("Value");
+                                ui.label(if is_op_amp { "Gain" } else { "Value" });
                                 let edit = ui.text_edit_singleline(value);
                                 if *first_frame {
                                     edit.request_focus();
@@ -1516,6 +1521,18 @@ fn text_layout(c: &Component) -> [TextSlot; 2] {
         _ => 2.4,
     };
     match (above, below) {
+        // In the corners the triangle leaves free on its output side.
+        (false, false) if c.kind == ComponentKind::OpAmp => {
+            let (x, bottom_align, top_align) = if on_right {
+                (pos.0 + 0.5, Align2::LEFT_BOTTOM, Align2::LEFT_TOP)
+            } else {
+                (pos.0 - 0.5, Align2::RIGHT_BOTTOM, Align2::RIGHT_TOP)
+            };
+            [
+                slot((x, pos.1 - 1.4), bottom_align, 0.0),
+                slot((x, pos.1 + 1.4), top_align, 0.0),
+            ]
+        }
         (false, false) => [
             slot((left, top), Align2::LEFT_BOTTOM, 0.0),
             slot((left, bottom), Align2::LEFT_TOP, 0.0),
@@ -1732,6 +1749,18 @@ fn draw_symbol(
             line((-0.6, 1.4), (0.6, 1.4));
             line((-0.25, 1.8), (0.25, 1.8));
         }
+        ComponentKind::OpAmp => {
+            line((-2.0, -2.0), (-2.0, 2.0));
+            line((-2.0, -2.0), (2.0, 0.0));
+            line((-2.0, 2.0), (2.0, 0.0));
+            line((-3.0, -1.0), (-2.0, -1.0));
+            line((-3.0, 1.0), (-2.0, 1.0));
+            line((2.0, 0.0), (3.0, 0.0));
+            // Inverting input on top, non-inverting below.
+            line((-1.6, -1.0), (-1.0, -1.0));
+            line((-1.6, 1.0), (-1.0, 1.0));
+            line((-1.3, 0.7), (-1.3, 1.3));
+        }
         ComponentKind::Diode => {
             line((-3.0, 0.0), (-1.0, 0.0));
             line((-1.0, -1.0), (-1.0, 1.0));
@@ -1908,10 +1937,10 @@ mod undo_tests {
                     let (x, y) = slot.anchor;
                     let clear = if y == 0.0 {
                         // Beside the body: no pin on that side.
-                        pins.iter().all(|p| p.0 as f32 * x <= 0.0)
+                        pins.iter().all(|p| p.1.abs() == 3 || p.0 as f32 * x <= 0.0)
                     } else {
                         // Above or below: no pin on that side.
-                        pins.iter().all(|p| p.1 as f32 * y <= 0.0)
+                        pins.iter().all(|p| p.0.abs() == 3 || p.1 as f32 * y <= 0.0)
                     };
                     assert!(clear, "{kind:?} {:?} {slot:?}", c.rotation);
                 }

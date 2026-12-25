@@ -31,11 +31,13 @@ pub enum ComponentKind {
     Pnp,
     Nmos,
     Pmos,
+    /// Ideal op-amp: a fixed gain, no supply pins and no output limits.
+    OpAmp,
     Ground,
 }
 
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 11] = [
+    pub const ALL: [ComponentKind; 12] = [
         ComponentKind::Resistor,
         ComponentKind::Capacitor,
         ComponentKind::Inductor,
@@ -46,6 +48,7 @@ impl ComponentKind {
         ComponentKind::Pnp,
         ComponentKind::Nmos,
         ComponentKind::Pmos,
+        ComponentKind::OpAmp,
         ComponentKind::Ground,
     ];
 
@@ -62,11 +65,13 @@ impl ComponentKind {
             ComponentKind::Pnp => "PNP transistor",
             ComponentKind::Nmos => "N-channel MOSFET",
             ComponentKind::Pmos => "P-channel MOSFET",
+            ComponentKind::OpAmp => "Op-amp (ideal)",
             ComponentKind::Ground => "Ground",
         }
     }
 
-    /// SPICE netlist prefix.
+    /// Designator prefix. Also the SPICE element letter, except for the
+    /// op-amp, which the netlist turns into an `E` source.
     pub fn prefix(self) -> &'static str {
         match self {
             ComponentKind::Resistor => "R",
@@ -77,6 +82,7 @@ impl ComponentKind {
             ComponentKind::Diode => "D",
             ComponentKind::Npn | ComponentKind::Pnp => "Q",
             ComponentKind::Nmos | ComponentKind::Pmos => "M",
+            ComponentKind::OpAmp => "U",
             ComponentKind::Ground => "GND",
         }
     }
@@ -90,6 +96,7 @@ impl ComponentKind {
                 | ComponentKind::Inductor
                 | ComponentKind::VoltageSource
                 | ComponentKind::CurrentSource
+                | ComponentKind::OpAmp
         )
     }
 
@@ -137,6 +144,8 @@ impl ComponentKind {
             | ComponentKind::Pnp
             | ComponentKind::Nmos
             | ComponentKind::Pmos => "",
+            // Open-loop gain.
+            ComponentKind::OpAmp => "100k",
             ComponentKind::Ground => "",
         }
     }
@@ -167,6 +176,8 @@ impl ComponentKind {
             ComponentKind::Npn | ComponentKind::Pnp | ComponentKind::Nmos | ComponentKind::Pmos => {
                 &[(0, -3), (-3, 0), (0, 3)]
             }
+            // Inverting input, non-inverting input, output.
+            ComponentKind::OpAmp => &[(-3, -1), (-3, 1), (3, 0)],
             ComponentKind::Ground => &[(0, 0)],
         }
     }
@@ -183,6 +194,7 @@ impl ComponentKind {
             ComponentKind::Npn | ComponentKind::Pnp | ComponentKind::Nmos | ComponentKind::Pmos => {
                 ((-3, -3), (3, 3))
             }
+            ComponentKind::OpAmp => ((-3, -2), (3, 2)),
             ComponentKind::Ground => ((-1, 0), (1, 2)),
         }
     }
@@ -395,6 +407,9 @@ impl Component {
     pub fn caption(&self) -> String {
         if self.kind.is_nonlinear() {
             return self.model.clone();
+        }
+        if self.kind == ComponentKind::OpAmp {
+            return format!("gain {}", self.value);
         }
         let unit = if self.kind == ComponentKind::CurrentSource {
             "A"
@@ -837,6 +852,8 @@ mod caption_tests {
         assert_eq!(q.caption(), "2N3904");
         let r = Component::new(2, ComponentKind::Resistor, "R1", (0, 0));
         assert_eq!(r.caption(), "1k");
+        let u = Component::new(3, ComponentKind::OpAmp, "U1", (0, 0));
+        assert_eq!(u.caption(), "gain 100k");
     }
 }
 

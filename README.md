@@ -71,7 +71,8 @@ cargo run --release
    cursor, and **Reset view** restores the default view.
 
 **File → Examples** loads a voltage divider, an RC low-pass filter, an RLC
-resonator, a bridge rectifier, a common-emitter amplifier, or a MOSFET switch,
+resonator, a bridge rectifier, a common-emitter amplifier, a MOSFET switch,
+or an inverting op-amp amplifier,
 each ready to run with its analyses preset and the output net labelled `out`.
 
 The bridge rectifier turns a 10 V, 50 Hz sine into smoothed DC with four
@@ -82,6 +83,10 @@ The common-emitter amplifier biases a 2N3904 near mid-supply and amplifies a
 5 mV, 1 kHz sine about 150 times, inverted; the AC tab shows its passband. The
 MOSFET switch drives a 2N7000 with a 5 V pulse, pulling `out` from 12 V to
 nearly 0 V.
+
+The op-amp is ideal: it amplifies the difference between its inputs by a fixed
+gain (100k unless you change it), has no supply pins, and its output voltage is
+not limited, so it needs negative feedback to give realistic results.
 
 ## Acceptance walkthrough
 
