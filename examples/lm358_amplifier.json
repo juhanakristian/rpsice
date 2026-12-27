@@ -1,0 +1,127 @@
+{
+  "format_version": 2,
+  "schematic": {
+    "components": [
+      {
+        "id": 0,
+        "kind": "VoltageSource",
+        "designator": "V1",
+        "value": "0",
+        "waveform": {
+          "Sin": {
+            "offset": "1",
+            "amplitude": "500m",
+            "freq": "1k",
+            "delay": "0",
+            "theta": "0"
+          }
+        },
+        "ac_amplitude": "1",
+        "pos": [26, 24],
+        "rotation": "R0"
+      },
+      {
+        "id": 1,
+        "kind": "Resistor",
+        "designator": "R1",
+        "value": "10k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [33, 14],
+        "rotation": "R90"
+      },
+      {
+        "id": 2,
+        "kind": "Ground",
+        "designator": "GND1",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [33, 17],
+        "rotation": "R0"
+      },
+      {
+        "id": 3,
+        "kind": "Resistor",
+        "designator": "R2",
+        "value": "20k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [44, 11],
+        "rotation": "R0"
+      },
+      {
+        "id": 4,
+        "kind": "OpAmp",
+        "designator": "U1",
+        "value": "100k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "model": "LM358",
+        "pos": [44, 20],
+        "rotation": "R0"
+      },
+      {
+        "id": 5,
+        "kind": "Resistor",
+        "designator": "R3",
+        "value": "10k",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [56, 24],
+        "rotation": "R90"
+      },
+      {
+        "id": 6,
+        "kind": "VoltageSource",
+        "designator": "V2",
+        "value": "12",
+        "waveform": null,
+        "ac_amplitude": "0",
+        "pos": [64, 24],
+        "rotation": "R0"
+      },
+      {
+        "id": 7,
+        "kind": "Ground",
+        "designator": "GND2",
+        "value": "",
+        "waveform": null,
+        "ac_amplitude": "1",
+        "pos": [44, 28],
+        "rotation": "R0"
+      }
+    ],
+    "wires": [
+      { "id": 8, "start": [26, 21], "end": [41, 21] },
+      { "id": 9, "start": [41, 19], "end": [39, 19] },
+      { "id": 10, "start": [39, 19], "end": [39, 11] },
+      { "id": 11, "start": [33, 11], "end": [39, 11] },
+      { "id": 12, "start": [39, 11], "end": [41, 11] },
+      { "id": 13, "start": [47, 11], "end": [50, 11] },
+      { "id": 14, "start": [50, 11], "end": [50, 20] },
+      { "id": 15, "start": [47, 20], "end": [50, 20] },
+      { "id": 16, "start": [50, 20], "end": [56, 20] },
+      { "id": 17, "start": [56, 20], "end": [56, 21] },
+      { "id": 18, "start": [44, 17], "end": [44, 15] },
+      { "id": 19, "start": [44, 23], "end": [44, 28] },
+      { "id": 20, "start": [26, 27], "end": [26, 28] },
+      { "id": 21, "start": [26, 28], "end": [44, 28] },
+      { "id": 22, "start": [44, 28], "end": [56, 28] },
+      { "id": 23, "start": [56, 27], "end": [56, 28] },
+      { "id": 24, "start": [56, 28], "end": [64, 28] },
+      { "id": 25, "start": [64, 27], "end": [64, 28] },
+      { "id": 26, "start": [64, 21], "end": [64, 15] },
+      { "id": 30, "start": [44, 15], "end": [64, 15] }
+    ],
+    "labels": [
+      { "id": 27, "name": "in", "pos": [35, 21] },
+      { "id": 28, "name": "out", "pos": [53, 20] },
+      { "id": 29, "name": "vcc", "pos": [58, 15] }
+    ],
+    "next_id": 31
+  },
+  "analyses": {
+    "tran": { "enabled": true, "step": "5u", "stop": "5m", "uic": false }
+  }
+}

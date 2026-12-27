@@ -31,8 +31,8 @@ cargo run --release
 ## Quick tour
 
 1. **Draw** — pick a part in the toolbar (hover an icon for its name) and
-   click the canvas to place it. `R` rotates before placement; click a placed
-   part and press `R` to rotate it. Hover or select a diode or transistor to
+   click the canvas to place it. `R` rotates and `F` flips (top to bottom), both
+   before placement and for selected parts. Hover or select a diode or transistor to
    see its pin letters (A/K, C/B/E, D/G/S).
 2. **Wire** — press `W` (or the Wire button) and click grid points to route
    Manhattan wires. `Esc` ends a chain, `Esc` again leaves wire mode. Wires
@@ -71,7 +71,9 @@ cargo run --release
    cursor, and **Reset view** restores the default view.
 
 **File → Examples** loads a voltage divider, an RC low-pass filter, an RLC
-resonator, a bridge rectifier, a common-emitter amplifier, or a MOSFET switch,
+resonator, a bridge rectifier, a common-emitter amplifier, a MOSFET switch,
+an inverting op-amp amplifier, an LM358 amplifier on one supply, or a TL072
+audio preamp or low-pass filter on ±12 V,
 each ready to run with its analyses preset and the output net labelled `out`.
 
 The bridge rectifier turns a 10 V, 50 Hz sine into smoothed DC with four
@@ -82,6 +84,20 @@ The common-emitter amplifier biases a 2N3904 near mid-supply and amplifies a
 5 mV, 1 kHz sine about 150 times, inverted; the AC tab shows its passband. The
 MOSFET switch drives a 2N7000 with a 5 V pulse, pulling `out` from 12 V to
 nearly 0 V.
+
+A new op-amp is ideal: it amplifies the difference between its inputs by a fixed
+gain (100k unless you change it) and has no supply pins. Double-click it to set
+its lowest and highest output voltage, which stand in for the supply; leave them
+empty and the output is unlimited.
+
+To use a real part instead, pick its model in the same dialog. The symbol then
+gets V+ and V- pins to wire to a supply; V+ stays on top when you turn or flip the
+op-amp, or on the right if its output points up or down. The bundled LM358 and TL072 are simplified
+models written for rspice. For other parts, open **View → Models…**, press **New
+model** and paste the manufacturer's `.subckt` block; it needs exactly five pins.
+If rspice can't tell which pin is which, it assumes the usual order (in+, in-,
+V+, V-, out) and says so. Commands, included files and code models are refused.
+Some manufacturers' models use PSpice features that ngspice doesn't know.
 
 ## Acceptance walkthrough
 
@@ -115,6 +131,14 @@ Non-linear circuits:
 5. **Simulate → Configure analyses…**: enter `.options reltol=1e-4` under
    **Extra SPICE directives** and **Run**. Both show up in the netlist preview.
 6. Save, reopen and **Run** again: the model and directive are restored.
+
+Op-amps:
+
+1. **File → Examples → Inverting op-amp amplifier**, **Run**: `v(out)` is an inverted,
+   amplified copy of the input. Double-click `U1`, set output limits smaller than
+   that swing, and **Run** again: the peaks are cut off.
+2. Run the LM358 example and both TL072 examples.
+3. Select `U1` in one of them and press `F`: the inputs swap, V+ stays on top.
 
 ## Tests
 

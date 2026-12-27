@@ -68,6 +68,26 @@ const EXAMPLES: &[Example] = &[
         json: include_str!("../examples/mosfet_switch.json"),
         ac: false,
     },
+    Example {
+        name: "Inverting op-amp amplifier",
+        json: include_str!("../examples/inverting_amplifier.json"),
+        ac: false,
+    },
+    Example {
+        name: "LM358 amplifier on one supply",
+        json: include_str!("../examples/lm358_amplifier.json"),
+        ac: false,
+    },
+    Example {
+        name: "TL072 audio preamp",
+        json: include_str!("../examples/tl072_preamp.json"),
+        ac: true,
+    },
+    Example {
+        name: "TL072 low-pass filter",
+        json: include_str!("../examples/tl072_filter.json"),
+        ac: true,
+    },
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -830,6 +850,7 @@ impl eframe::App for RspiceApp {
                         for (key, action) in [
                             ("Esc", "Cancel tool action / clear selection"),
                             ("R", "Rotate placement or selection"),
+                            ("F", "Flip placement or selection top to bottom"),
                             ("Del / Backspace", "Delete selected components and wires"),
                             ("W", "Wire tool"),
                             ("V", "Select tool"),
@@ -1303,7 +1324,11 @@ mod cursor_tests {
             assert_eq!(app.analyses.ac.enabled, example.ac, "{}", example.name);
             let stop = match example.name {
                 "Bridge rectifier" => "60m",
-                "Common-emitter amplifier" => "5m",
+                "Common-emitter amplifier"
+                | "Inverting op-amp amplifier"
+                | "LM358 amplifier on one supply"
+                | "TL072 audio preamp"
+                | "TL072 low-pass filter" => "5m",
                 "MOSFET switch" => "3m",
                 _ => "10m",
             };

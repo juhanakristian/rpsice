@@ -31,11 +31,17 @@ pub enum ComponentKind {
     Pnp,
     Nmos,
     Pmos,
+    /// Ideal op-amp: a fixed gain, optional output limits, no supply pins.
+    OpAmp,
     Ground,
 }
 
+/// V+ and V- pins of an op-amp with a real part's model, when its output
+/// points left or right. They come after the kind's own pins.
+const OP_AMP_SUPPLY_PINS: [GridPos; 2] = [(0, -3), (0, 3)];
+
 impl ComponentKind {
-    pub const ALL: [ComponentKind; 11] = [
+    pub const ALL: [ComponentKind; 12] = [
         ComponentKind::Resistor,
         ComponentKind::Capacitor,
         ComponentKind::Inductor,
@@ -46,6 +52,7 @@ impl ComponentKind {
         ComponentKind::Pnp,
         ComponentKind::Nmos,
         ComponentKind::Pmos,
+        ComponentKind::OpAmp,
         ComponentKind::Ground,
     ];
 
@@ -62,11 +69,13 @@ impl ComponentKind {
             ComponentKind::Pnp => "PNP transistor",
             ComponentKind::Nmos => "N-channel MOSFET",
             ComponentKind::Pmos => "P-channel MOSFET",
+            ComponentKind::OpAmp => "Op-amp (ideal)",
             ComponentKind::Ground => "Ground",
         }
     }
 
-    /// SPICE netlist prefix.
+    /// Designator prefix. Also the SPICE element letter, except for the
+    /// op-amp, which the netlist turns into an `E` source.
     pub fn prefix(self) -> &'static str {
         match self {
             ComponentKind::Resistor => "R",
@@ -77,6 +86,7 @@ impl ComponentKind {
             ComponentKind::Diode => "D",
             ComponentKind::Npn | ComponentKind::Pnp => "Q",
             ComponentKind::Nmos | ComponentKind::Pmos => "M",
+            ComponentKind::OpAmp => "U",
             ComponentKind::Ground => "GND",
         }
     }
@@ -90,6 +100,7 @@ impl ComponentKind {
                 | ComponentKind::Inductor
                 | ComponentKind::VoltageSource
                 | ComponentKind::CurrentSource
+                | ComponentKind::OpAmp
         )
     }
 
@@ -137,6 +148,8 @@ impl ComponentKind {
             | ComponentKind::Pnp
             | ComponentKind::Nmos
             | ComponentKind::Pmos => "",
+            // Open-loop gain.
+            ComponentKind::OpAmp => "100k",
             ComponentKind::Ground => "",
         }
     }
@@ -167,6 +180,8 @@ impl ComponentKind {
             ComponentKind::Npn | ComponentKind::Pnp | ComponentKind::Nmos | ComponentKind::Pmos => {
                 &[(0, -3), (-3, 0), (0, 3)]
             }
+            // Inverting input, non-inverting input, output.
+            ComponentKind::OpAmp => &[(-3, -1), (-3, 1), (3, 0)],
             ComponentKind::Ground => &[(0, 0)],
         }
     }
@@ -183,6 +198,7 @@ impl ComponentKind {
             ComponentKind::Npn | ComponentKind::Pnp | ComponentKind::Nmos | ComponentKind::Pmos => {
                 ((-3, -3), (3, 3))
             }
+            ComponentKind::OpAmp => ((-3, -2), (3, 2)),
             ComponentKind::Ground => ((-1, 0), (1, 2)),
         }
     }
@@ -205,6 +221,15 @@ impl Rotation {
             Rotation::R90 => Rotation::R180,
             Rotation::R180 => Rotation::R270,
             Rotation::R270 => Rotation::R0,
+        }
+    }
+
+    /// The rotation that undoes this one.
+    pub fn inverse(self) -> Self {
+        match self {
+            Rotation::R90 => Rotation::R270,
+            Rotation::R270 => Rotation::R90,
+            unchanged => unchanged,
         }
     }
 
@@ -326,8 +351,16 @@ pub struct Component {
     pub length: String,
     #[serde(default = "default_multiplicity")]
     pub multiplier: String,
+    /// Lowest and highest op-amp output voltage; both empty means unlimited.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_min: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_max: String,
     pub pos: GridPos,
     pub rotation: Rotation,
+    /// Mirrored top to bottom, before the rotation.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mirrored: bool,
 }
 
 fn default_ac_amplitude() -> String {
@@ -365,21 +398,50 @@ impl Component {
             width: default_width(),
             length: default_length(),
             multiplier: default_multiplicity(),
+            output_min: String::new(),
+            output_max: String::new(),
             pos,
             rotation: Rotation::R0,
+            mirrored: false,
         }
+    }
+
+    /// Whether this is an op-amp with a real part's model, which is powered
+    /// through two extra pins: V+ and V-.
+    pub fn has_supply_pins(&self) -> bool {
+        self.kind == ComponentKind::OpAmp && !self.model.trim().is_empty()
+    }
+
+    /// Flip top to bottom as seen on screen, whatever the rotation.
+    pub fn flip(&mut self) {
+        self.mirrored = !self.mirrored;
+        self.rotation = self.rotation.inverse();
+    }
+
+    /// Offset from the component's position of a point of the unrotated
+    /// symbol.
+    fn oriented(&self, (x, y): GridPos) -> GridPos {
+        self.rotation.apply((x, if self.mirrored { -y } else { y }))
     }
 
     /// Absolute pin positions in grid units.
     pub fn pin_positions(&self) -> Vec<GridPos> {
-        self.kind
-            .pins()
-            .iter()
-            .map(|&p| {
-                let (rx, ry) = self.rotation.apply(p);
-                (self.pos.0 + rx, self.pos.1 + ry)
-            })
+        let own = self.kind.pins().iter().map(|&p| self.oriented(p));
+        own.chain(self.supply_pins().into_iter().flatten())
+            .map(|(x, y)| (self.pos.0 + x, self.pos.1 + y))
             .collect()
+    }
+
+    /// Offsets of the V+ and V- pins, if there are any. Turning or flipping
+    /// the op-amp never swaps them: V+ is on top, or on the right when the
+    /// output points up or down.
+    fn supply_pins(&self) -> Option<[GridPos; 2]> {
+        let turn = match self.rotation {
+            Rotation::R0 | Rotation::R180 => Rotation::R0,
+            Rotation::R90 | Rotation::R270 => Rotation::R90,
+        };
+        self.has_supply_pins()
+            .then(|| OP_AMP_SUPPLY_PINS.map(|p| turn.apply(p)))
     }
 
     /// Value/source text as it appears at the end of the netlist line.
@@ -395,6 +457,16 @@ impl Component {
     pub fn caption(&self) -> String {
         if self.kind.is_nonlinear() {
             return self.model.clone();
+        }
+        if self.kind == ComponentKind::OpAmp {
+            let (min, max) = (self.output_min.trim(), self.output_max.trim());
+            return if self.has_supply_pins() {
+                self.model.clone()
+            } else if min.is_empty() && max.is_empty() {
+                format!("gain {}", self.value)
+            } else {
+                format!("{min} to {}", with_unit(max, "V"))
+            };
         }
         let unit = if self.kind == ComponentKind::CurrentSource {
             "A"
@@ -424,9 +496,12 @@ impl Component {
 
     /// Absolute bounding box (min, max) in grid units.
     pub fn bounds(&self) -> (GridPos, GridPos) {
-        let (min, max) = self.kind.bounds();
+        let (mut min, mut max) = self.kind.bounds();
+        if self.has_supply_pins() {
+            (min.1, max.1) = (OP_AMP_SUPPLY_PINS[0].1, OP_AMP_SUPPLY_PINS[1].1);
+        }
         let corners = [(min.0, min.1), (max.0, max.1)];
-        let rotated: Vec<GridPos> = corners.iter().map(|&c| self.rotation.apply(c)).collect();
+        let rotated: Vec<GridPos> = corners.iter().map(|&c| self.oriented(c)).collect();
         let (mut lo, mut hi) = (rotated[0], rotated[0]);
         for c in &rotated[1..] {
             lo = (lo.0.min(c.0), lo.1.min(c.1));
@@ -837,6 +912,10 @@ mod caption_tests {
         assert_eq!(q.caption(), "2N3904");
         let r = Component::new(2, ComponentKind::Resistor, "R1", (0, 0));
         assert_eq!(r.caption(), "1k");
+        let mut u = Component::new(3, ComponentKind::OpAmp, "U1", (0, 0));
+        assert_eq!(u.caption(), "gain 100k");
+        (u.output_min, u.output_max) = ("-12".into(), "12".into());
+        assert_eq!(u.caption(), "-12 to 12V");
     }
 }
 
@@ -881,6 +960,74 @@ mod nonlinear_tests {
         let c = s.component_mut(id).unwrap();
         c.rotation = Rotation::R90;
         assert_eq!(c.pin_positions(), vec![(13, 10), (10, 7), (7, 10)]);
+    }
+
+    #[test]
+    fn flipping_mirrors_on_screen_in_any_rotation() {
+        for kind in ComponentKind::ALL {
+            let mut c = Component::new(0, kind, "X1", (10, 10));
+            for step in 0..8 {
+                if step == 4 {
+                    c.flip();
+                }
+                c.rotation = c.rotation.cw();
+                let mut flipped = c.clone();
+                flipped.flip();
+                let mirror = |(x, y): GridPos| (x, 20 - y);
+                let expected: Vec<GridPos> = c.pin_positions().into_iter().map(mirror).collect();
+                assert_eq!(flipped.pin_positions(), expected, "{kind:?}");
+                let (min, max) = c.bounds();
+                assert_eq!(
+                    flipped.bounds(),
+                    ((min.0, 20 - max.1), (max.0, 20 - min.1)),
+                    "{kind:?}"
+                );
+                flipped.flip();
+                assert_eq!(flipped, c);
+            }
+        }
+    }
+
+    #[test]
+    fn a_model_adds_supply_pins_to_an_op_amp() {
+        let mut u = Component::new(0, ComponentKind::OpAmp, "U1", (10, 10));
+        assert_eq!((u.pin_positions().len(), u.bounds().0), (3, (7, 8)));
+        u.model = "LM358".into();
+        assert_eq!(u.pin_positions()[3..], [(10, 7), (10, 13)]);
+        assert_eq!(u.bounds(), ((7, 7), (13, 13)));
+        assert_eq!(u.caption(), "LM358");
+    }
+
+    #[test]
+    fn supply_pins_stay_put_when_an_op_amp_is_turned_or_flipped() {
+        let mut u = Component::new(0, ComponentKind::OpAmp, "U1", (0, 0));
+        u.model = "LM358".into();
+        for _ in 0..4 {
+            let before = u.pin_positions();
+            let expected = if before[2].1 == 0 {
+                [(0, -3), (0, 3)]
+            } else {
+                [(3, 0), (-3, 0)]
+            };
+            assert_eq!(before[3..], expected);
+            u.flip();
+            let mirrored: Vec<GridPos> = before[..3].iter().map(|&(x, y)| (x, -y)).collect();
+            assert_eq!(u.pin_positions()[..3], mirrored);
+            assert_eq!(u.pin_positions()[3..], expected);
+            u.flip();
+            u.rotation = u.rotation.cw();
+        }
+    }
+
+    #[test]
+    fn mirrored_is_saved_only_when_set() {
+        let mut c = Component::new(0, ComponentKind::OpAmp, "U1", (0, 0));
+        assert!(!serde_json::to_string(&c).unwrap().contains("mirrored"));
+        c.flip();
+        // The non-inverting input is now on top.
+        assert_eq!(c.pin_positions(), [(-3, 1), (-3, -1), (3, 0)]);
+        let json = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<Component>(&json).unwrap(), c);
     }
 
     #[test]

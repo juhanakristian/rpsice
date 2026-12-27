@@ -1,6 +1,6 @@
 //! View → Models…: browse the bundled models and edit the project's own.
 
-use rspice::models::{DeviceModel, ModelStore, builtins};
+use rspice::models::{DeviceModel, ModelStore, OpAmpPin, builtins, with_pin_order};
 use rspice::schematic::Schematic;
 
 use crate::multiline;
@@ -146,14 +146,20 @@ impl ModelsWindow {
 
     fn details(&mut self, ui: &mut egui::Ui, store: &mut ModelStore, schematic: &Schematic) {
         let Some(selection) = self.selection.clone() else {
-            ui.label("Pick a model, or add your own by pasting a .model card.");
+            ui.label("Pick a model, or add your own: press New model and paste a .model card or an op-amp's .subckt block.");
             return;
         };
         if let Selection::Existing(name) = &selection
             && let Some(model) = builtins().iter().find(|m| m.name == *name)
         {
             ui.strong(format!("{} · {}", model.name, model.kind.label()));
-            ui.add(egui::Label::new(egui::RichText::new(&model.card).monospace()).selectable(true));
+            egui::ScrollArea::vertical()
+                .id_salt("bundled_card")
+                .max_height(240.0)
+                .show(ui, |ui| {
+                    let card = egui::RichText::new(&model.card).monospace();
+                    ui.add(egui::Label::new(card).selectable(true));
+                });
             ui.add_space(6.0);
             ui.weak("Bundled models are read-only.");
             if ui.button("Duplicate to edit").clicked() {
@@ -181,10 +187,16 @@ impl ModelsWindow {
                 );
             });
 
+        if let Ok(model) = &checked
+            && let Some(order) = pin_order_editor(ui, model)
+        {
+            self.draft = with_pin_order(&self.draft, &order);
+        }
+
         let users: Vec<&str> = schematic
             .components()
             .iter()
-            .filter(|c| c.kind.is_nonlinear())
+            .filter(|c| c.kind.is_nonlinear() || c.has_supply_pins())
             .filter(|c| {
                 editing
                     .as_deref()
@@ -233,6 +245,52 @@ impl ModelsWindow {
     }
 }
 
+/// One picker per subcircuit node. Returns the new order after a change;
+/// picking a pin swaps it with the node that had it.
+fn pin_order_editor(ui: &mut egui::Ui, model: &DeviceModel) -> Option<Vec<OpAmpPin>> {
+    if model.op_amp_pins.is_empty() {
+        return None;
+    }
+    let mut changed = None;
+    ui.label("Pins, in the order of the .subckt line:");
+    ui.horizontal_wrapped(|ui| {
+        for (i, (node, pin)) in model.op_amp_pins.iter().enumerate() {
+            ui.monospace(node);
+            egui::ComboBox::from_id_salt(("op_amp_pin", i))
+                .width(48.0)
+                .selected_text(pin.label())
+                .show_ui(ui, |ui| {
+                    for choice in OpAmpPin::USUAL_ORDER {
+                        if ui
+                            .selectable_label(choice == *pin, choice.label())
+                            .clicked()
+                        {
+                            changed = Some(swapped(model, i, choice));
+                        }
+                    }
+                });
+        }
+    });
+    if model.pins_assumed {
+        ui.colored_label(
+            ui.visuals().warn_fg_color,
+            "This is the usual order: check it against the model's notes.",
+        );
+        if ui.button("The order is right").clicked() {
+            changed = Some(model.op_amp_pins.iter().map(|p| p.1).collect());
+        }
+    }
+    changed
+}
+
+fn swapped(model: &DeviceModel, node: usize, pin: OpAmpPin) -> Vec<OpAmpPin> {
+    let mut order: Vec<OpAmpPin> = model.op_amp_pins.iter().map(|p| p.1).collect();
+    if let Some(other) = order.iter().position(|p| *p == pin) {
+        order.swap(node, other);
+    }
+    order
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -274,5 +332,16 @@ mod tests {
         assert!(store.check(None, &window.draft).is_ok());
         window.revert(&store);
         assert_eq!(window.selection, None);
+    }
+
+    #[test]
+    fn picking_a_pin_swaps_it() {
+        let text = ".subckt A 1 2 3 4 5\n.ends";
+        let model = DeviceModel::parse(text).unwrap();
+        let order = swapped(&model, 0, OpAmpPin::Out);
+        let model = DeviceModel::parse(&with_pin_order(text, &order)).unwrap();
+        let labels: Vec<_> = model.op_amp_pins.iter().map(|p| p.1.label()).collect();
+        assert_eq!(labels, ["out", "in-", "V+", "V-", "in+"]);
+        assert!(!model.pins_assumed);
     }
 }

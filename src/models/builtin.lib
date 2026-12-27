@@ -44,3 +44,54 @@
 * P-channel power switch, 100 V / 19 A, about 0.12 ohm on-resistance.
 .model IRF9540 PMOS(LEVEL=1 VTO=-3 KP=10 LAMBDA=0.01 RD=80m RS=20m
 + CGSO=10.6u CGDO=2.4u CBD=500p PB=0.8)
+
+* --- Op-amps ---
+
+* Single-supply op-amp, written for rspice from typical datasheet figures: 100 dB
+* gain, 0.7 MHz bandwidth, 0.3 V/us slew rate, 20 nA bias current, output from
+* near V- to about 1.5 V below V+. Not modelled: input common-mode range,
+* offset voltage, output current limit, crossover distortion and noise.
+.subckt LM358 INP INN VCC VEE OUT
+IBP VCC INP 20n
+IBN VCC INN 20n
+RIN INP INN 10meg
+BG 0 X I=30e-6*tanh(V(INP,INN)*440e-6/30e-6)
+RG X 0 227meg
+CG X 0 100p
+VH VCC XH 1.95
+DH X XH DLIM
+VL XL VEE 0.45
+DL XL X DLIM
+.model DLIM D(IS=1e-12)
+EO OI 0 X 0 1
+RO OI OM 50
+VS OM OUT 0
+BP VCC 0 I=(I(VS)+sqrt(I(VS)*I(VS)+1e-14))/2
+BN 0 VEE I=(sqrt(I(VS)*I(VS)+1e-14)-I(VS))/2
+BQ VCC VEE I=350e-6*tanh(V(VCC,VEE))
+.ends LM358
+
+* JFET-input op-amp for audio and filters, on two supplies. Written for rspice
+* from typical datasheet figures: 106 dB gain, 3 MHz bandwidth, 13 V/us slew
+* rate, 65 pA bias current, output to about 1.5 V from either supply. The
+* LM358's omissions apply; note that a real TL072 needs its inputs kept a few
+* volts above V-.
+.subckt TL072 INP INN VCC VEE OUT
+IBP INP 0 65p
+IBN INN 0 65p
+RIN INP INN 1e12
+BG 0 X I=1.3e-3*tanh(V(INP,INN)*1.885e-3/1.3e-3)
+RG X 0 106meg
+CG X 0 100p
+VH VCC XH 2.04
+DH X XH DLIM
+VL XL VEE 2.04
+DL XL X DLIM
+.model DLIM D(IS=1e-12)
+EO OI 0 X 0 1
+RO OI OM 100
+VS OM OUT 0
+BP VCC 0 I=(I(VS)+sqrt(I(VS)*I(VS)+1e-14))/2
+BN 0 VEE I=(sqrt(I(VS)*I(VS)+1e-14)-I(VS))/2
+BQ VCC VEE I=1.4e-3*tanh(V(VCC,VEE))
+.ends TL072

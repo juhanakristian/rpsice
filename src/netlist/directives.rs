@@ -15,13 +15,21 @@ const ANALYSES: [&str; 9] = [
 ];
 
 /// Problems with the directives text, one message per offending line.
-/// Comments (`*`), blank lines and `+` continuations are fine.
+/// Comments (`*`), blank lines and `+` continuations are fine, but not `*#`:
+/// ngspice runs the rest of such a line as a command.
 pub fn check(text: &str) -> Vec<String> {
     let mut errors = Vec::new();
     // Whether a `+` line would continue one of these directives.
     let mut continues = false;
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
+        if line.starts_with("*#") {
+            errors.push(format!(
+                "directives line {}: '*#' starts an ngspice command: put a space after the '*'",
+                i + 1
+            ));
+            continue;
+        }
         if line.is_empty() || line.starts_with('*') {
             continue;
         }
@@ -83,6 +91,8 @@ mod tests {
             "+ reltol=1",
             ".tran 1u 1m",
             ".temp 1\r.control",
+            "*#shell ls",
+            ".temp 1\n\t*#shell ls",
         ] {
             assert!(!check(text).is_empty(), "{text:?}");
         }

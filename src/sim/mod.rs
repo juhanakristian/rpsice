@@ -247,7 +247,7 @@ fn run_deck(
             None => format!("ngspice produced no {}", raw_path.display()),
         }
     })?;
-    Ok(RawFile::parse(&text)?)
+    Ok(RawFile::parse(&text)?.without_subcircuit_internals())
 }
 
 /// Extract the netlist line ngspice blamed (`Error on line N or its

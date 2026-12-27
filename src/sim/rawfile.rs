@@ -152,6 +152,21 @@ impl RawFile {
         })
     }
 
+    /// Leave out the nodes and currents inside subcircuits, such as
+    /// `v(xu1.x)`. Names from the schematic never contain a dot.
+    pub fn without_subcircuit_internals(mut self) -> Self {
+        let keep: Vec<bool> = self
+            .variables
+            .iter()
+            .map(|v| !v.name.contains('.'))
+            .collect();
+        let mut kept = keep.iter();
+        self.variables.retain(|_| *kept.next().unwrap());
+        let mut kept = keep.iter();
+        self.data.retain(|_| *kept.next().unwrap());
+        self
+    }
+
     /// Values of variable 0 (time / frequency / sweep), real parts.
     pub fn x_values(&self) -> Vec<f64> {
         self.data

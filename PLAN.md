@@ -1,10 +1,33 @@
 # rspice — Plan
 
-Current release line: **v0.3 — Non-linear circuits**. v0.1 (linear circuits)
-and v0.2 (labels & measurement) shipped and are tagged `v0.1.0` / `v0.2.0`.
+Current release line: **v0.4 — Op-amps**. Earlier lines: v0.1 (linear
+circuits), v0.2 (labels & measurement) and v0.3 (non-linear circuits).
 
 Circuit design and simulation GUI written in Rust with egui. Simulation is
 performed by an external ngspice binary.
+
+## v0.4 — Op-amps
+
+An op-amp is one part with two levels of detail: ideal by default, so a
+beginner can use it without a supply, or a real part once a model is picked.
+
+**Acceptance test for v0.4:** run the inverting amplifier and see a gain set by
+its two resistors; set output limits and see it clip; run the LM358 amplifier
+and both TL072 examples; paste a five-pin `.subckt` in **View → Models…**, use
+it on an op-amp, save, reopen and rerun.
+
+| Decision | Choice | Rationale |
+|---|---|---|
+| Ideal op-amp | `E` source with a fixed gain; a `B` source with `tanh` when limits are set | Simple and fast; a smooth limit converges |
+| Real op-amp | `X` call to a five-pin `.subckt` | The form manufacturers publish |
+| Pin order | `* rspice pins:` comment, then node names, then the usual order, which the user is told about | Files don't agree on an order |
+| Subcircuit safety | Allow-list of element types and commands; `*#` lines, includes and code models refused | ngspice can start programs from these |
+| Supply pins | V+ on top (or right), whatever the rotation or flip | How schematics are drawn; `F` then only swaps the inputs |
+| Bundled parts | Own simplified LM358 and TL072 | Manufacturers' files can't be redistributed freely |
+
+**Not in v0.4:** general subcircuits and hierarchy, op-amps with other pin
+counts, several subcircuits in one model, PSpice-only syntax, `.lib`/`.include`
+import. No manufacturer's model file has been tested yet.
 
 ## Vision / definition of done (v0.3)
 
@@ -52,7 +75,8 @@ integration tests.
 
 **Explicit non-goals for v0.3:** 4-terminal MOSFETs/IC-style bulk, JFETs,
 LEDs/Zeners/Schottky as first-class parts (usable via custom diode cards),
-op-amps, `.lib`/`.include` import, subcircuits/hierarchy, `.step` sweeps,
+op-amps (added in v0.4), `.lib`/`.include` import, subcircuits/hierarchy,
+`.step` sweeps,
 digital/mixed-signal, automatic convergence ladders, device-current OP
 annotations, prebuilt binaries/installers/CI, web build.
 
@@ -75,7 +99,7 @@ Binary (src/main.rs):
   format.rs      engineering-number formatting
 ```
 
-## Milestones
+## Milestones (v0.3)
 
 1. **M1 — Device spine (L):** non-linear kinds, pins/pin names, symbols and
    palette; model card type/parser and the bundled library.
@@ -112,7 +136,7 @@ Binary (src/main.rs):
 - **Scope creep** → non-goal list above; device-current annotations and
   `.lib` import wait.
 
-## Tickets
+## Tickets (v0.3)
 
 Broken down into tracer-bullet tickets under `.scratch/v0-3/issues/`
 (local-file tracker). Edges:

@@ -10,7 +10,7 @@ use std::collections::HashMap;
 pub mod directives;
 
 use crate::analysis::Analyses;
-use crate::models::{DeviceModel, ModelStore};
+use crate::models::{DeviceModel, ModelStore, OpAmpPin};
 use crate::schematic::labels;
 use crate::schematic::nets::{compute_nets, net_names};
 use crate::schematic::{Component, ComponentKind, Schematic};
@@ -125,7 +125,8 @@ pub fn generate_with(s: &Schematic, models: &ModelStore, directives: &str) -> Ne
         if c.kind == ComponentKind::Ground {
             continue;
         }
-        let nodes: Vec<&str> = (0..c.kind.pins().len())
+        check_designator(c, &mut validation);
+        let nodes: Vec<&str> = (0..c.pin_positions().len())
             .map(|i| pin_net.get(&(c.id, i)).copied().unwrap_or("?"))
             .collect();
         if c.kind.is_nonlinear() {
@@ -137,6 +138,29 @@ pub fn generate_with(s: &Schematic, models: &ModelStore, directives: &str) -> Ne
             }
             let vdmos = model.is_some_and(|m| m.vdmos);
             lines.push(device_line(c, &nodes, vdmos, &mut validation));
+            continue;
+        }
+        if c.has_supply_pins() {
+            if let Some(model) = resolve_model(c, models, &mut validation) {
+                if !used_models.contains(&model) {
+                    used_models.push(model);
+                }
+                let order: Vec<&str> = model
+                    .op_amp_pins
+                    .iter()
+                    .map(|(_, pin)| nodes[pin.component_pin()])
+                    .collect();
+                lines.push(format!(
+                    "X{} {} {}",
+                    c.designator,
+                    order.join(" "),
+                    model.name
+                ));
+            }
+            continue;
+        }
+        if c.kind == ComponentKind::OpAmp {
+            lines.push(op_amp_line(c, &nodes, &mut validation));
             continue;
         }
         let base_value = c.spice_value();
@@ -186,18 +210,35 @@ pub fn generate_with(s: &Schematic, models: &ModelStore, directives: &str) -> Ne
     lines.push(".end".to_string());
 
     for &(cid, pidx, _) in &map.unconnected_pins {
-        let designator = s
-            .component(cid)
-            .map(|c| c.designator.as_str())
-            .unwrap_or("?");
+        let Some(c) = s.component(cid) else { continue };
+        let pin = OpAmpPin::USUAL_ORDER
+            .into_iter()
+            .find(|pin| c.kind == ComponentKind::OpAmp && pin.component_pin() == pidx)
+            .map_or_else(|| (pidx + 1).to_string(), |pin| pin.label().to_string());
         validation
             .warnings
-            .push(format!("{designator}: pin {} is unconnected", pidx + 1));
+            .push(format!("{}: pin {pin} is unconnected", c.designator));
     }
 
     Netlist {
         text: lines.join("\n") + "\n",
         validation,
+    }
+}
+
+/// A designator starts a deck line, so anything but a plain name could turn
+/// the line into another element or into a command such as `.include`.
+fn check_designator(c: &Component, validation: &mut Validation) {
+    let name = &c.designator;
+    let prefix = c.kind.prefix();
+    let has_prefix = name
+        .get(..prefix.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(prefix));
+    if !has_prefix || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        validation.errors.push(format!(
+            "invalid designator '{name}': use letters, digits and underscores, \
+             starting with {prefix}"
+        ));
     }
 }
 
@@ -234,6 +275,45 @@ fn device_line(c: &Component, nodes: &[&str], vdmos: bool, validation: &mut Vali
         line.push_str(&format!(" {key}={value}"));
     }
     line
+}
+
+/// An ideal op-amp is a voltage-controlled voltage source from its inputs to
+/// ground. With output limits it follows a tanh curve, which has the full
+/// gain mid-range and flattens towards the limits without corners that would
+/// upset the solver.
+fn op_amp_line(c: &Component, nodes: &[&str], validation: &mut Validation) -> String {
+    let (inverting, non_inverting, output) = (nodes[0], nodes[1], nodes[2]);
+    let gain = c.value.trim();
+    let gain_value = parse_value(gain).filter(|g| *g > 0.0);
+    if gain_value.is_none() {
+        validation.errors.push(format!(
+            "{}: invalid gain '{gain}': use a positive number",
+            c.designator
+        ));
+    }
+
+    let (min, max) = (c.output_min.trim(), c.output_max.trim());
+    if !(min.is_empty() && max.is_empty()) {
+        match (parse_value(min), parse_value(max)) {
+            (Some(min), Some(max)) if min < max => {
+                let (middle, half) = ((min + max) / 2.0, (max - min) / 2.0);
+                let gain = gain_value.unwrap_or(1.0);
+                return format!(
+                    "B{} {output} 0 V={middle}+{half}*tanh({gain}*V({non_inverting},{inverting})/{half})",
+                    c.designator
+                );
+            }
+            _ => validation.errors.push(format!(
+                "{}: invalid output limits '{min}' to '{max}': use two voltages, lowest \
+                 first, or leave both empty",
+                c.designator
+            )),
+        }
+    }
+    format!(
+        "E{} {output} 0 {non_inverting} {inverting} {gain}",
+        c.designator
+    )
 }
 
 /// Find the model a device refers to, reporting a missing, unknown or
@@ -770,6 +850,127 @@ mod tests {
         store.save(None, ".model Power VDMOS(Vto=3 Kp=20)").unwrap();
         let text = generate_with(&s, &store, "").text;
         assert!(text.contains("\nM1 d g 0 Power M=1\n"), "{text}");
+    }
+
+    #[test]
+    fn designators_must_be_plain_names() {
+        for kind in ComponentKind::ALL {
+            if kind == ComponentKind::Ground {
+                continue;
+            }
+            let mut s = Schematic::new();
+            let id = s.add_component(kind, (0, 0));
+            let mut refused = |name: &str| {
+                s.component_mut(id).unwrap().designator = name.into();
+                let errors = generate(&s).validation.errors;
+                errors.iter().any(|e| e.starts_with("invalid designator"))
+            };
+            let prefix = kind.prefix();
+            assert!(!refused(&format!("{prefix}1")));
+            assert!(!refused(&format!("{}_load2", prefix.to_lowercase())));
+            for name in ["", "*#shell ls", ".include x", "LOAD-1", "é1"] {
+                assert!(refused(name), "{kind:?} {name}");
+            }
+            assert!(refused(&format!("{prefix}1 a 0 1k")));
+        }
+    }
+
+    #[test]
+    fn op_amps_become_controlled_sources() {
+        let mut s = Schematic::new();
+        let id = s.add_component(ComponentKind::OpAmp, (0, 0));
+        s.add_label("minus", (-3, -1));
+        s.add_label("plus", (-3, 1));
+        s.add_label("out", (3, 0));
+        let text = generate(&s).text;
+        assert!(text.contains("\nEU1 out 0 plus minus 100k\n"), "{text}");
+
+        for bad in ["", "0", "-5", "lots"] {
+            s.component_mut(id).unwrap().value = bad.into();
+            let errors = generate(&s).validation.errors;
+            assert!(
+                errors.iter().any(|e| e.starts_with("U1: invalid gain")),
+                "{errors:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn op_amp_models_become_subcircuit_calls() {
+        let mut s = Schematic::new();
+        for (x, model) in [(0, "LM358"), (20, "swapped"), (40, "Lm358")] {
+            let id = s.add_component(ComponentKind::OpAmp, (x, 0));
+            s.component_mut(id).unwrap().model = model.into();
+        }
+        let pins = [
+            ("n", (-3, -1)),
+            ("p", (-3, 1)),
+            ("o", (3, 0)),
+            ("vp", (0, -3)),
+        ];
+        for (name, pos) in pins {
+            for x in [0, 20] {
+                s.add_label(format!("{name}{x}"), (pos.0 + x, pos.1));
+            }
+        }
+        let mut store = ModelStore::default();
+        let card = ".subckt Swapped OUT IN- IN+ VEE VCC\nR1 OUT VEE 1k\n.ends";
+        store.save(None, card).unwrap();
+        let netlist = generate_with(&s, &store, "");
+        let text = &netlist.text;
+        // The bundled part's order is in+, in-, V+, V-, out.
+        assert!(text.contains("\nXU1 p0 n0 vp0 net"), "{text}");
+        assert!(text.contains(" o0 LM358\n"), "{text}");
+        assert!(text.contains("\nXU2 o20 n20 p20 net"), "{text}");
+        assert!(text.contains(" vp20 Swapped\n"), "{text}");
+        assert_eq!(text.matches(".subckt LM358").count(), 1, "{text}");
+        assert!(text.contains(card), "{text}");
+        let warnings = &netlist.validation.warnings;
+        assert!(
+            warnings.contains(&"U1: pin V- is unconnected".to_string()),
+            "{warnings:?}"
+        );
+
+        let errors = generate(&s).validation.errors;
+        assert!(
+            errors.contains(&"U2: unknown model 'swapped'".to_string()),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
+    fn op_amp_output_limits() {
+        let mut s = Schematic::new();
+        let id = s.add_component(ComponentKind::OpAmp, (0, 0));
+        s.add_label("minus", (-3, -1));
+        s.add_label("plus", (-3, 1));
+        s.add_label("out", (3, 0));
+        let mut limited = |min: &str, max: &str| {
+            let u = s.component_mut(id).unwrap();
+            (u.output_min, u.output_max) = (min.into(), max.into());
+            generate(&s)
+        };
+        let text = limited("-12", "12").text;
+        assert!(
+            text.contains("\nBU1 out 0 V=0+12*tanh(100000*V(plus,minus)/12)\n"),
+            "{text}"
+        );
+        let text = limited("0", "5").text;
+        assert!(text.contains("V=2.5+2.5*tanh("), "{text}");
+
+        for (min, max) in [
+            ("", "12"),
+            ("-12", ""),
+            ("5", "5"),
+            ("12", "-12"),
+            ("a", "b"),
+        ] {
+            let errors = limited(min, max).validation.errors;
+            assert!(
+                errors.iter().any(|e| e.contains("invalid output limits")),
+                "{min} {max}: {errors:?}"
+            );
+        }
     }
 
     #[test]

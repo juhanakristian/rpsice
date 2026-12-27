@@ -2,6 +2,24 @@
 
 All notable changes to rspice are documented in this file.
 
+## [0.4.0] - 2026-12-26
+
+Op-amps, ideal and real.
+
+### Added
+
+- Ideal op-amp with adjustable gain and optional output limits, and an inverting amplifier example.
+- Real op-amps with V+ and V- supply pins: bundled, simplified LM358 and
+  TL072 models, and pasted `.subckt` blocks in the Models window.
+- Examples: an LM358 amplifier, and a TL072 audio preamp and low-pass filter.
+- `F` flips the part being placed, or the selected ones, top to bottom. The
+  supply pins of a real op-amp stay where they are, so V+ remains on top.
+
+### Compatibility
+
+- The project format is still version 2, but rspice 0.3 can't open files with
+  op-amps.
+
 ## [0.3.0] - 2026-12-25
 
 Non-linear circuits: diodes, transistors and device models.
@@ -39,6 +57,13 @@ Non-linear circuits: diodes, transistors and device models.
 
 - The project format is still version 2. rspice 0.2 can't open files with the
   new parts, and ignores custom models and directives.
+
+### Security
+
+- A project file could make ngspice run shell commands through a part's
+  designator. Designators must now be plain names that start with the part's
+  letter. Earlier versions are affected: don't run projects from people you
+  don't trust with them.
 
 ## [0.2.0] - 2026-10-25
 
