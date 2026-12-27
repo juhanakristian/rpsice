@@ -91,7 +91,8 @@ its lowest and highest output voltage, which stand in for the supply; leave them
 empty and the output is unlimited.
 
 To use a real part instead, pick its model in the same dialog. The symbol then
-gets V+ and V- pins to wire to a supply. The bundled LM358 and TL072 are simplified
+gets V+ and V- pins to wire to a supply; V+ stays on top when you turn or flip the
+op-amp, or on the right if its output points up or down. The bundled LM358 and TL072 are simplified
 models written for rspice. For other parts, open **View → Models…**, press **New
 model** and paste the manufacturer's `.subckt` block; it needs exactly five pins.
 If rspice can't tell which pin is which, it assumes the usual order (in+, in-,
@@ -130,6 +131,14 @@ Non-linear circuits:
 5. **Simulate → Configure analyses…**: enter `.options reltol=1e-4` under
    **Extra SPICE directives** and **Run**. Both show up in the netlist preview.
 6. Save, reopen and **Run** again: the model and directive are restored.
+
+Op-amps:
+
+1. **File → Examples → Inverting op-amp amplifier**, **Run**: `v(out)` is an inverted,
+   amplified copy of the input. Double-click `U1`, set output limits smaller than
+   that swing, and **Run** again: the peaks are cut off.
+2. Run the LM358 example and both TL072 examples.
+3. Select `U1` in one of them and press `F`: the inputs swap, V+ stays on top.
 
 ## Tests
 

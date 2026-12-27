@@ -2,7 +2,9 @@
 
 All notable changes to rspice are documented in this file.
 
-## [Unreleased]
+## [0.4.0] - 2026-12-26
+
+Op-amps, ideal and real.
 
 ### Added
 
@@ -10,7 +12,13 @@ All notable changes to rspice are documented in this file.
 - Real op-amps with V+ and V- supply pins: bundled, simplified LM358 and
   TL072 models, and pasted `.subckt` blocks in the Models window.
 - Examples: an LM358 amplifier, and a TL072 audio preamp and low-pass filter.
-- `F` flips the part being placed, or the selected ones, top to bottom.
+- `F` flips the part being placed, or the selected ones, top to bottom. The
+  supply pins of a real op-amp stay where they are, so V+ remains on top.
+
+### Compatibility
+
+- The project format is still version 2, but rspice 0.3 can't open files with
+  op-amps.
 
 ## [0.3.0] - 2026-12-25
 

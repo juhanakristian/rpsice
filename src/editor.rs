@@ -2073,7 +2073,7 @@ mod undo_tests {
         u.rotation = Rotation::R180;
         assert_eq!(
             pin_name_layout(&u),
-            [("V+", (0.8, 2.5)), ("V-", (0.8, -2.5))]
+            [("V+", (0.8, -2.5)), ("V-", (0.8, 2.5))]
         );
         let r = Component::new(1, ComponentKind::Resistor, "R1", (0, 0));
         assert!(pin_name_layout(&r).is_empty());

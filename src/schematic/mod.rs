@@ -36,8 +36,8 @@ pub enum ComponentKind {
     Ground,
 }
 
-/// Unrotated V+ and V- pins of an op-amp with a real part's model. They come
-/// after the kind's own pins.
+/// V+ and V- pins of an op-amp with a real part's model, when its output
+/// points left or right. They come after the kind's own pins.
 const OP_AMP_SUPPLY_PINS: [GridPos; 2] = [(0, -3), (0, 3)];
 
 impl ComponentKind {
@@ -426,20 +426,22 @@ impl Component {
 
     /// Absolute pin positions in grid units.
     pub fn pin_positions(&self) -> Vec<GridPos> {
-        let supply = if self.has_supply_pins() {
-            OP_AMP_SUPPLY_PINS.as_slice()
-        } else {
-            &[]
-        };
-        self.kind
-            .pins()
-            .iter()
-            .chain(supply)
-            .map(|&p| {
-                let (rx, ry) = self.oriented(p);
-                (self.pos.0 + rx, self.pos.1 + ry)
-            })
+        let own = self.kind.pins().iter().map(|&p| self.oriented(p));
+        own.chain(self.supply_pins().into_iter().flatten())
+            .map(|(x, y)| (self.pos.0 + x, self.pos.1 + y))
             .collect()
+    }
+
+    /// Offsets of the V+ and V- pins, if there are any. Turning or flipping
+    /// the op-amp never swaps them: V+ is on top, or on the right when the
+    /// output points up or down.
+    fn supply_pins(&self) -> Option<[GridPos; 2]> {
+        let turn = match self.rotation {
+            Rotation::R0 | Rotation::R180 => Rotation::R0,
+            Rotation::R90 | Rotation::R270 => Rotation::R90,
+        };
+        self.has_supply_pins()
+            .then(|| OP_AMP_SUPPLY_PINS.map(|p| turn.apply(p)))
     }
 
     /// Value/source text as it appears at the end of the netlist line.
@@ -994,6 +996,27 @@ mod nonlinear_tests {
         assert_eq!(u.pin_positions()[3..], [(10, 7), (10, 13)]);
         assert_eq!(u.bounds(), ((7, 7), (13, 13)));
         assert_eq!(u.caption(), "LM358");
+    }
+
+    #[test]
+    fn supply_pins_stay_put_when_an_op_amp_is_turned_or_flipped() {
+        let mut u = Component::new(0, ComponentKind::OpAmp, "U1", (0, 0));
+        u.model = "LM358".into();
+        for _ in 0..4 {
+            let before = u.pin_positions();
+            let expected = if before[2].1 == 0 {
+                [(0, -3), (0, 3)]
+            } else {
+                [(3, 0), (-3, 0)]
+            };
+            assert_eq!(before[3..], expected);
+            u.flip();
+            let mirrored: Vec<GridPos> = before[..3].iter().map(|&(x, y)| (x, -y)).collect();
+            assert_eq!(u.pin_positions()[..3], mirrored);
+            assert_eq!(u.pin_positions()[3..], expected);
+            u.flip();
+            u.rotation = u.rotation.cw();
+        }
     }
 
     #[test]
